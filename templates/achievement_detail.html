@@ -1,0 +1,1115 @@
+{% extends "base.html" %}
+{% block title %}成果详情{% endblock %}
+{% block content %}
+
+<div class="d-flex align-items-center mb-4">
+  <a href="/achievements" class="btn btn-outline-secondary btn-sm me-3">
+    <i class="bi bi-arrow-left me-1"></i>返回列表
+  </a>
+  <h4 class="mb-0 fw-bold" id="page-title">成果详情</h4>
+  <div class="ms-auto">
+    <button class="btn btn-outline-secondary btn-sm me-2" onclick="aiParseItem()" id="ai-parse-btn" style="display:none">
+      <i class="bi bi-cpu me-1"></i>AI重新解析
+    </button>
+    <button class="btn btn-outline-success btn-sm me-2" onclick="enrichItem()">
+      <i class="bi bi-cloud-check me-1"></i>API校验补全
+    </button>
+    <button class="btn btn-outline-primary btn-sm me-2" onclick="editMode()">
+      <i class="bi bi-pencil me-1"></i>编辑
+    </button>
+    <button class="btn btn-outline-danger btn-sm" onclick="deleteItem()">
+      <i class="bi bi-trash me-1"></i>删除
+    </button>
+  </div>
+</div>
+
+<div id="detail-content">
+  <div class="text-center py-5"><div class="spinner-border"></div></div>
+</div>
+
+<!-- Edit Modal -->
+<div class="modal fade" id="editModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">编辑成果</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <!-- Static form structure; values filled via JS .value = -->
+        <div class="row g-3">
+          <div class="col-12">
+            <label class="form-label">标题 <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" id="edit-title">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">类型</label>
+            <select class="form-select" id="edit-type">
+              <option value="paper">论文</option>
+              <option value="patent">专利</option>
+              <option value="award">获奖</option>
+              <option value="other">其他</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">年份</label>
+            <input type="number" class="form-control" id="edit-year">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">DOI</label>
+            <input type="text" class="form-control" id="edit-doi">
+          </div>
+          <div class="col-12">
+            <label class="form-label">期刊/会议</label>
+            <input type="text" class="form-control" id="edit-journal">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">发表日期</label>
+            <input type="text" class="form-control" id="edit-pub-date" placeholder="YYYY-MM-DD 或 YYYY-MM"
+              oninput="autofillYear(this.value)">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">卷</label>
+            <input type="text" class="form-control" id="edit-volume">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">期</label>
+            <input type="text" class="form-control" id="edit-issue">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">页码</label>
+            <input type="text" class="form-control" id="edit-pages">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">文章编码</label>
+            <input type="text" class="form-control" id="edit-article-number" placeholder="如 e2301234">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">专利号（授权号 ZL...）</label>
+            <input type="text" class="form-control" id="edit-patent-number">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">公开号（CN...）</label>
+            <input type="text" class="form-control" id="edit-publication-number">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">专利局</label>
+            <input type="text" class="form-control" id="edit-patent-office">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">申请人/专利权人</label>
+            <input type="text" class="form-control" id="edit-assignee">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">申请日</label>
+            <input type="text" class="form-control" id="edit-filing-date">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">授权日</label>
+            <input type="text" class="form-control" id="edit-grant-date">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">公开日期</label>
+            <input type="text" class="form-control" id="edit-publication-date">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">证书号</label>
+            <input type="text" class="form-control" id="edit-certificate-number">
+          </div>
+          <div class="col-md-9">
+            <label class="form-label">颁奖机构</label>
+            <input type="text" class="form-control" id="edit-award-org">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">奖项级别</label>
+            <select class="form-select" id="edit-award-level">
+              <option value="">请选择</option>
+              <option value="国家级">国家级</option>
+              <option value="省级">省级</option>
+              <option value="市级">市级</option>
+              <option value="校级">校级</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">出版商</label>
+            <input type="text" class="form-control" id="edit-publisher">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">URL</label>
+            <input type="text" class="form-control" id="edit-url" placeholder="https://...">
+          </div>
+          <div class="col-12">
+            <label class="form-label">关键词</label>
+            <input type="text" class="form-control" id="edit-keywords" placeholder="关键词1; 关键词2">
+          </div>
+          <div class="col-12">
+            <label class="form-label">摘要</label>
+            <textarea class="form-control" id="edit-abstract" rows="4"></textarea>
+          </div>
+          <div class="col-12">
+            <label class="form-label">备注</label>
+            <textarea class="form-control" id="edit-notes" rows="2"></textarea>
+          </div>
+          <div class="col-12">
+            <div class="form-check">
+              <input class="form-check-input" type="checkbox" id="edit-verified">
+              <label class="form-check-label" for="edit-verified">已校验</label>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveEdit()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Author order / corresponding modal -->
+<div class="modal fade" id="authorOrderModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-people me-2"></i>编辑作者顺序 / 通讯作者</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small mb-2">拖动 <i class="bi bi-grip-vertical"></i> 可调整顺序；勾选 <i class="bi bi-envelope"></i> 标注通讯作者。</p>
+        <div id="author-order-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveAuthorOrder()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Funding edit modal -->
+<div class="modal fade" id="fundingModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-cash-stack me-2"></i>编辑基金信息</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small">每行一个基金来源。奖项/项目编号用逗号分隔填写在第二列。</p>
+        <div id="funding-rows"></div>
+        <button class="btn btn-outline-primary btn-sm mt-2" onclick="addFundingRow()">
+          <i class="bi bi-plus me-1"></i>添加基金来源
+        </button>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveFunding()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- AI parse results modal -->
+<div class="modal fade" id="aiParseModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-cpu me-2"></i>AI解析结果</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="ai-parse-body">
+        <div class="text-center py-3"><div class="spinner-border"></div><div class="mt-2 text-muted small" id="ai-parse-status">AI解析中，请稍候...</div></div>
+      </div>
+      <div class="modal-footer" id="ai-parse-footer" style="display:none">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">关闭</button>
+        <button type="button" class="btn btn-primary" id="ai-apply-btn" onclick="applyAiSelected()">应用选中字段</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- External search results modal -->
+<div class="modal fade" id="searchModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">外部API匹配结果</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="search-results-body">
+        <div class="text-center py-3"><div class="spinner-border"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+const achievementId = {{ achievement_id }};
+let currentData = null;
+const TYPE_LABELS = {paper:'论文', patent:'专利', award:'获奖', other:'其他'};
+
+// ---------------------------------------------------------------------------
+// Safe DOM helpers — never use innerHTML with user data
+// ---------------------------------------------------------------------------
+
+/** Create an element with optional className and textContent */
+function el(tag, opts = {}) {
+  const e = document.createElement(tag);
+  if (opts.cls) e.className = opts.cls;
+  if (opts.text != null) e.textContent = opts.text;
+  if (opts.html != null) e.innerHTML = opts.html; // only for trusted static HTML
+  if (opts.attrs) Object.entries(opts.attrs).forEach(([k, v]) => e.setAttribute(k, v));
+  return e;
+}
+
+/** Append multiple children to a parent */
+function append(parent, ...children) {
+  children.forEach(c => c && parent.appendChild(typeof c === 'string' ? document.createTextNode(c) : c));
+  return parent;
+}
+
+/** Build a label-value info row (value is safe text) */
+function infoRow(label, value) {
+  if (value == null || value === '') return null;
+  const row = el('div', {cls: 'row mb-2'});
+  const lCol = el('div', {cls: 'col-sm-3 text-muted small', text: label});
+  const vCol = el('div', {cls: 'col-sm-9 small', text: String(value)});
+  return append(row, lCol, vCol);
+}
+
+/** infoRow but value is a pre-built element (trusted) */
+function infoRowEl(label, valueEl) {
+  const row = el('div', {cls: 'row mb-2'});
+  const lCol = el('div', {cls: 'col-sm-3 text-muted small', text: label});
+  const vCol = el('div', {cls: 'col-sm-9 small'});
+  vCol.appendChild(valueEl);
+  return append(row, lCol, vCol);
+}
+
+// ---------------------------------------------------------------------------
+// Load & render detail
+// ---------------------------------------------------------------------------
+
+async function loadDetail() {
+  try {
+    currentData = await apiCall('/api/achievements/' + achievementId);
+    renderDetail(currentData);
+    // Use textContent for page title — safe against XSS
+    const title = currentData.title || '';
+    document.getElementById('page-title').textContent =
+      title.length > 60 ? title.substring(0, 60) + '…' : title;
+    // Show AI parse button only when a PDF is attached
+    if (currentData.pdf_path || currentData.pdf_filename) {
+      document.getElementById('ai-parse-btn').style.display = '';
+    }
+  } catch(e) {
+    document.getElementById('detail-content').innerHTML =
+      '<div class="alert alert-danger">加载失败: ' + e.message + '</div>';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI parse
+// ---------------------------------------------------------------------------
+
+let _aiMeta = null;
+
+async function aiParseItem() {
+  _aiMeta = null;
+  const body = document.getElementById('ai-parse-body');
+  const footer = document.getElementById('ai-parse-footer');
+  const statusEl = document.getElementById('ai-parse-status');
+  body.innerHTML = '<div class="text-center py-3"><div class="spinner-border"></div><div class="mt-2 text-muted small" id="ai-parse-status">AI解析中，请稍候...</div></div>';
+  footer.style.display = 'none';
+  new bootstrap.Modal(document.getElementById('aiParseModal')).show();
+
+  try {
+    const r = await apiCall('/api/achievements/' + achievementId + '/ai-parse', 'POST');
+    body.innerHTML = '';
+    if (!r.ok) {
+      body.innerHTML = '<div class="alert alert-warning">' + (r.message || '解析失败') + '</div>';
+      return;
+    }
+    _aiMeta = r.meta;
+    _renderAiResults(r.meta, body);
+    footer.style.display = '';
+  } catch(e) {
+    body.innerHTML = '<div class="alert alert-danger">请求失败: ' + e.message + '</div>';
+  }
+}
+
+function _renderAiResults(meta, container) {
+  const d = currentData;
+  const FIELD_LABELS = {
+    title: '标题', year: '年份', journal: '期刊/会议', doi: 'DOI',
+    abstract: '摘要', keywords: '关键词',
+    authors: '作者', corresponding_author: '通讯作者',
+    funding: '基金资助',
+    patent_number: '专利号', publication_number: '公开号',
+    filing_date: '申请日', grant_date: '授权日',
+    publication_date: '公开日期', certificate_number: '证书号',
+    assignee: '申请人',
+  };
+
+  const infoEl = document.createElement('p');
+  infoEl.className = 'text-muted small mb-3';
+  infoEl.textContent = '勾选要应用的字段，点击「应用选中字段」覆盖当前记录。';
+  container.appendChild(infoEl);
+
+  const table = document.createElement('table');
+  table.className = 'table table-sm table-hover align-middle';
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th style="width:2rem"></th><th style="width:6rem">字段</th><th>当前值</th><th>AI提取值</th></tr>';
+  table.appendChild(thead);
+  const tbody = document.createElement('tbody');
+
+  Object.entries(FIELD_LABELS).forEach(([key, label]) => {
+    const aiVal = meta[key];
+    if (aiVal === null || aiVal === undefined || (Array.isArray(aiVal) && !aiVal.length)) return;
+
+    const currentVal = d[key];
+    const row = document.createElement('tr');
+
+    // Checkbox
+    const tdChk = document.createElement('td');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.className = 'form-check-input ai-field-chk';
+    chk.dataset.key = key;
+    chk.checked = true;  // default: all selected
+    tdChk.appendChild(chk);
+    row.appendChild(tdChk);
+
+    // Label
+    const tdLbl = document.createElement('td');
+    tdLbl.className = 'fw-semibold small';
+    tdLbl.textContent = label;
+    row.appendChild(tdLbl);
+
+    // Current value
+    const tdCur = document.createElement('td');
+    tdCur.className = 'text-muted small';
+    tdCur.textContent = _formatMetaVal(currentVal) || '—';
+    row.appendChild(tdCur);
+
+    // AI value
+    const tdAi = document.createElement('td');
+    tdAi.className = 'small';
+    const aiStr = _formatMetaVal(aiVal);
+    if (aiStr.length > 120) {
+      const span = document.createElement('span');
+      span.textContent = aiStr.substring(0, 120) + '…';
+      span.title = aiStr;
+      tdAi.appendChild(span);
+    } else {
+      tdAi.textContent = aiStr;
+    }
+    row.appendChild(tdAi);
+
+    tbody.appendChild(row);
+  });
+
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+function _formatMetaVal(v) {
+  if (v === null || v === undefined) return '';
+  if (Array.isArray(v)) {
+    if (!v.length) return '';
+    if (typeof v[0] === 'string') return v.join(' / ');
+    if (typeof v[0] === 'object') {
+      // funding list
+      return v.map(f => f.funder + (f.award_numbers?.length ? '(' + f.award_numbers.join(',') + ')' : '')).join('; ');
+    }
+    return JSON.stringify(v);
+  }
+  return String(v);
+}
+
+async function applyAiSelected() {
+  if (!_aiMeta) return;
+  const selected = [...document.querySelectorAll('.ai-field-chk:checked')].map(c => c.dataset.key);
+  if (!selected.length) { showToast('请至少选择一个字段', 'warning'); return; }
+
+  const payload = {};
+  selected.forEach(key => {
+    let val = _aiMeta[key];
+    if (key === 'authors') {
+      // Authors handled separately after saving basic fields
+      return;
+    }
+    if (key === 'funding') {
+      payload.funding = val;
+      return;
+    }
+    payload[key] = val;
+  });
+
+  try {
+    await apiCall('/api/achievements/' + achievementId, 'PUT', payload);
+
+    // If authors selected and we have them, update authors
+    if (selected.includes('authors') && _aiMeta.authors && _aiMeta.authors.length) {
+      // Get existing author IDs from current data to re-create with correct ordering
+      await fetch('/api/achievements/' + achievementId + '/ai-apply-authors', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({authors: _aiMeta.authors, corresponding: _aiMeta.corresponding_author || null}),
+      });
+    }
+
+    bootstrap.Modal.getInstance(document.getElementById('aiParseModal')).hide();
+    showToast('已应用 ' + selected.length + ' 个字段');
+    loadDetail();
+  } catch(e) {
+    showToast('应用失败: ' + e.message, 'danger');
+  }
+}
+
+function renderDetail(d) {
+  const container = document.getElementById('detail-content');
+  container.innerHTML = ''; // clear spinner
+
+  // ---- Main card ----
+  const mainCard = el('div', {cls: 'card shadow-sm mb-3'});
+  const cardBody = el('div', {cls: 'card-body'});
+  mainCard.appendChild(cardBody);
+
+  // Badges row
+  const badgeRow = el('div', {cls: 'd-flex align-items-center gap-2 mb-3 flex-wrap'});
+  badgeRow.appendChild(el('span', {cls: 'badge bg-primary rounded-pill px-3', text: TYPE_LABELS[d.type] || d.type}));
+  badgeRow.appendChild(el('span', {
+    cls: 'badge ' + (d.verified ? 'bg-success' : 'bg-secondary'),
+    text: d.verified ? '已校验' : '未校验'
+  }));
+  if (d.source) badgeRow.appendChild(el('span', {cls: 'badge bg-light text-dark border', text: d.source}));
+  cardBody.appendChild(badgeRow);
+
+  // Title
+  cardBody.appendChild(el('h5', {cls: 'fw-bold mb-3', text: d.title || ''}));
+
+  // Authors (ordered, with corresponding marker)
+  const authDiv = el('div', {cls: 'mb-3'});
+  const authHeader = el('div', {cls: 'd-flex align-items-center mb-1'});
+  authHeader.appendChild(el('span', {cls: 'text-muted small me-2', text: d.type === 'patent' ? '发明人' : '作者'}));
+  const editAuthBtn = el('button', {
+    cls: 'btn btn-outline-secondary btn-sm py-0 px-2',
+    html: '<i class="bi bi-pencil"></i>',
+    attrs: {style: 'font-size:.75rem', title: '编辑作者顺序/通讯作者'}
+  });
+  editAuthBtn.onclick = () => editAuthors(d.authors || []);
+  authHeader.appendChild(editAuthBtn);
+  authDiv.appendChild(authHeader);
+
+  const authBadges = el('div', {cls: 'd-flex flex-wrap gap-1'});
+  if (d.authors && d.authors.length) {
+    d.authors.forEach((a, idx) => {
+      const badge = el('span', {cls: 'badge border me-0 mb-1 d-inline-flex align-items-center gap-1' + (a.is_corresponding ? ' bg-warning text-dark' : ' bg-light text-dark')});
+      // Position number
+      badge.appendChild(el('span', {cls: 'text-muted', text: (idx + 1) + '.'}));
+      badge.appendChild(document.createTextNode(a.name || ''));
+      // Corresponding author envelope icon
+      if (a.is_corresponding) {
+        badge.appendChild(el('i', {cls: 'bi bi-envelope-fill', attrs: {title: '通讯作者'}}));
+      }
+      // ORCID link
+      if (a.orcid) {
+        const link = el('a', {cls: 'text-success', attrs: {
+          href: 'https://orcid.org/' + a.orcid, target: '_blank', title: 'ORCID: ' + a.orcid
+        }});
+        link.appendChild(el('i', {cls: 'bi bi-link-45deg'}));
+        badge.appendChild(link);
+      }
+      authBadges.appendChild(badge);
+    });
+  } else {
+    authBadges.appendChild(el('span', {cls: 'text-muted small', text: '暂无作者信息'}));
+  }
+  authDiv.appendChild(authBadges);
+  cardBody.appendChild(authDiv);
+
+  // Type-specific fields
+  if (d.type === 'paper') {
+    if (d.doi) {
+      const a = el('a', {text: d.doi, attrs: {href: 'https://doi.org/' + d.doi, target: '_blank'}});
+      const r = infoRowEl('DOI', a);
+      if (r) cardBody.appendChild(r);
+    }
+    append(cardBody,
+      infoRow('发表日期', d.pub_date),
+      infoRow('期刊/会议', d.journal),
+      infoRow('卷/期', [d.volume && 'Vol.' + d.volume, d.issue && 'No.' + d.issue].filter(Boolean).join(', ') || null),
+      infoRow('页码', d.pages),
+      infoRow('文章编码', d.article_number),
+      infoRow('通讯作者', d.corresponding_author),
+      infoRow('出版商', d.publisher),
+    );
+  } else if (d.type === 'patent') {
+    append(cardBody,
+      infoRow('申请人/专利权人', d.assignee),
+      infoRow('专利号（授权）', d.patent_number),
+      infoRow('公开号', d.publication_number && d.publication_number !== d.patent_number ? d.publication_number : null),
+      infoRow('证书号', d.certificate_number),
+      infoRow('专利局', d.patent_office),
+      infoRow('申请日期', d.filing_date),
+      infoRow('授权日期', d.grant_date),
+      infoRow('公开日期', d.publication_date),
+    );
+  } else if (d.type === 'award') {
+    append(cardBody,
+      infoRow('颁奖机构', d.award_org),
+      infoRow('奖项级别', d.award_level),
+    );
+  }
+
+  const yr = infoRow('年份', d.year);
+  if (yr) cardBody.appendChild(yr);
+  const kw = infoRow('关键词', d.keywords);
+  if (kw) cardBody.appendChild(kw);
+
+  // Abstract (textContent — no HTML injection)
+  if (d.abstract) {
+    const absWrap = el('div', {cls: 'mt-3'});
+    absWrap.appendChild(el('div', {cls: 'text-muted small mb-1', text: '摘要'}));
+    absWrap.appendChild(el('div', {cls: 'small border rounded p-2 bg-light', text: d.abstract}));
+    cardBody.appendChild(absWrap);
+  }
+
+  // Notes
+  if (d.notes) {
+    const nr = infoRow('备注', d.notes);
+    if (nr) { nr.classList.add('mt-3'); cardBody.appendChild(nr); }
+  }
+
+  // Funding / Grant numbers
+  const fundWrap = el('div', {cls: 'mt-3'});
+  const fundHeader = el('div', {cls: 'd-flex align-items-center mb-1'});
+  fundHeader.appendChild(el('span', {cls: 'text-muted small me-2', text: '基金资助'}));
+  const editFundBtn = el('button', {cls: 'btn btn-outline-secondary btn-sm py-0 px-2', html: '<i class="bi bi-pencil"></i>', attrs: {style:'font-size:.75rem'}});
+  editFundBtn.onclick = () => editFunding(d.funding || []);
+  fundHeader.appendChild(editFundBtn);
+  fundWrap.appendChild(fundHeader);
+
+  if (d.funding && d.funding.length) {
+    d.funding.forEach(f => {
+      const fRow = el('div', {cls: 'border rounded p-2 mb-1 bg-light'});
+      fRow.appendChild(el('div', {cls: 'small fw-semibold', text: f.funder || ''}));
+      if (f.award_numbers && f.award_numbers.length) {
+        const nums = el('div', {cls: 'd-flex flex-wrap gap-1 mt-1'});
+        f.award_numbers.forEach(n => nums.appendChild(el('span', {cls: 'badge bg-warning text-dark font-monospace', text: n})));
+        fRow.appendChild(nums);
+      } else {
+        fRow.appendChild(el('span', {cls: 'text-muted small', text: '（未提取到编号）'}));
+      }
+      fundWrap.appendChild(fRow);
+    });
+  } else {
+    fundWrap.appendChild(el('span', {cls: 'text-muted small', text: '暂无基金信息'}));
+  }
+  cardBody.appendChild(fundWrap);
+
+  // ---- Side card: meta info ----
+  const sideCard = el('div', {cls: 'card shadow-sm mb-3'});
+  const sideHeader = el('div', {cls: 'card-header bg-white fw-semibold py-2', text: '元信息'});
+  const sideBody = el('div', {cls: 'card-body small'});
+  [
+    ['来源', d.source],
+    ['PDF', d.pdf_filename],
+    ['录入时间', d.created_at ? d.created_at.slice(0,10) : null],
+    ['更新时间', d.updated_at ? d.updated_at.slice(0,10) : null],
+  ].forEach(([label, val]) => {
+    if (!val) return;
+    const div = el('div', {cls: 'mb-1'});
+    div.appendChild(el('span', {cls: 'text-muted', text: label + '：'}));
+    div.appendChild(document.createTextNode(val));
+    sideBody.appendChild(div);
+  });
+  sideCard.appendChild(sideHeader);
+  sideCard.appendChild(sideBody);
+
+  // ---- Side card: quick actions ----
+  const actCard = el('div', {cls: 'card shadow-sm'});
+  const actHeader = el('div', {cls: 'card-header bg-white fw-semibold py-2', text: '快捷操作'});
+  const actBody = el('div', {cls: 'card-body d-grid gap-2'});
+  if (d.doi) {
+    const viewLink = el('a', {cls: 'btn btn-outline-primary btn-sm',
+      attrs: {href: 'https://doi.org/' + d.doi, target: '_blank'}});
+    viewLink.appendChild(el('i', {cls: 'bi bi-box-arrow-up-right me-1'}));
+    viewLink.appendChild(document.createTextNode('查看原文（DOI）'));
+    actBody.appendChild(viewLink);
+  }
+  // Local PDF preview + download buttons
+  if (d.pdf_path || d.pdf_filename) {
+    const pdfPreviewBtn = el('button', {cls: 'btn btn-outline-danger btn-sm',
+      html: '<i class="bi bi-eye me-1"></i>在线预览PDF'});
+    pdfPreviewBtn.onclick = () => openPdfPreview(d.id);
+    actBody.appendChild(pdfPreviewBtn);
+    const pdfLink = el('a', {cls: 'btn btn-outline-secondary btn-sm',
+      attrs: {href: '/api/achievements/' + d.id + '/pdf', target: '_blank'}});
+    pdfLink.appendChild(el('i', {cls: 'bi bi-download me-1'}));
+    pdfLink.appendChild(document.createTextNode('下载PDF'));
+    actBody.appendChild(pdfLink);
+  }
+  const enrichBtn = el('button', {cls: 'btn btn-outline-success btn-sm', html: '<i class="bi bi-cloud-check me-1"></i>API校验补全'});
+  enrichBtn.onclick = enrichItem;
+  const searchBtn = el('button', {cls: 'btn btn-outline-info btn-sm', html: '<i class="bi bi-search me-1"></i>搜索外部匹配'});
+  searchBtn.onclick = searchExternal;
+  actBody.appendChild(enrichBtn);
+  actBody.appendChild(searchBtn);
+  actCard.appendChild(actHeader);
+  actCard.appendChild(actBody);
+
+  // ---- Layout: 2 columns ----
+  const row = el('div', {cls: 'row g-3'});
+  const col8 = el('div', {cls: 'col-md-8'});
+  col8.appendChild(mainCard);
+  const col4 = el('div', {cls: 'col-md-4'});
+  col4.appendChild(sideCard);
+  col4.appendChild(actCard);
+  row.appendChild(col8);
+  row.appendChild(col4);
+  container.appendChild(row);
+
+  // ---- Patent attachments (公开公告 / 授权公告) ----
+  if (d.type === 'patent') {
+    const attCard = el('div', {cls: 'card shadow-sm mt-3'});
+    const attHeader = el('div', {cls: 'card-header bg-white fw-semibold py-2', html: '<i class="bi bi-paperclip me-1"></i>专利附件'});
+    const attBody = el('div', {cls: 'card-body'});
+    attCard.appendChild(attHeader);
+    attCard.appendChild(attBody);
+
+    const attInfo = el('p', {cls: 'text-muted small mb-3', text: '公开公告和授权公告为辅助补充材料，仅供参考，不参与自动解析。'});
+    attBody.appendChild(attInfo);
+
+    // Patent certificate row (main PDF)
+    const certRow = _buildAttachmentRow('专利证书', d.pdf_path, d.pdf_filename,
+      () => openPdfPreview(d.id),
+      `/api/achievements/${d.id}/pdf`,
+      null);
+    attBody.appendChild(certRow);
+
+    // 公开公告 row
+    const pubRow = _buildAttachmentRow('公开公告', d.pub_announcement_path, d.pub_announcement_filename,
+      () => openAttachmentPreview(d.id, 'pub_announcement'),
+      `/api/achievements/${d.id}/attachment/pub_announcement`,
+      () => uploadAttachment(d.id, 'pub_announcement'));
+    attBody.appendChild(pubRow);
+
+    // 授权公告 row
+    const grantRow = _buildAttachmentRow('授权公告', d.grant_announcement_path, d.grant_announcement_filename,
+      () => openAttachmentPreview(d.id, 'grant_announcement'),
+      `/api/achievements/${d.id}/attachment/grant_announcement`,
+      () => uploadAttachment(d.id, 'grant_announcement'));
+    attBody.appendChild(grantRow);
+
+    container.appendChild(attCard);
+  }
+
+  // ---- PDF preview panel (initially hidden) ----
+  const pdfPanel = el('div', {cls: 'card shadow-sm mt-3', attrs: {id: 'pdf-preview-panel', style: 'display:none'}});
+  const pdfPanelHeader = el('div', {cls: 'card-header bg-white d-flex align-items-center py-2'});
+  pdfPanelHeader.appendChild(el('span', {cls: 'fw-semibold me-auto', html: '<i class="bi bi-file-earmark-pdf me-1 text-danger"></i>PDF 预览'}));
+  const closePdfBtn = el('button', {cls: 'btn btn-sm btn-outline-secondary', html: '<i class="bi bi-x-lg"></i>'});
+  closePdfBtn.onclick = closePdfPreview;
+  pdfPanelHeader.appendChild(closePdfBtn);
+  pdfPanel.appendChild(pdfPanelHeader);
+  const pdfPanelBody = el('div', {cls: 'card-body p-0', attrs: {id: 'pdf-preview-body'}});
+  pdfPanel.appendChild(pdfPanelBody);
+  container.appendChild(pdfPanel);
+}
+
+// ---------------------------------------------------------------------------
+// PDF preview panel
+// ---------------------------------------------------------------------------
+
+function openPdfPreview(id) {
+  const panel = document.getElementById('pdf-preview-panel');
+  const body = document.getElementById('pdf-preview-body');
+  body.innerHTML = '';
+  const iframe = document.createElement('iframe');
+  iframe.src = '/api/achievements/' + id + '/pdf?inline=1';
+  iframe.style.cssText = 'width:100%;height:80vh;border:none;display:block';
+  iframe.title = 'PDF预览';
+  body.appendChild(iframe);
+  panel.style.display = '';
+  panel.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function closePdfPreview() {
+  const panel = document.getElementById('pdf-preview-panel');
+  panel.style.display = 'none';
+  document.getElementById('pdf-preview-body').innerHTML = '';
+}
+
+// ---------------------------------------------------------------------------
+// Patent attachment helpers
+// ---------------------------------------------------------------------------
+
+function _buildAttachmentRow(label, hasPath, filename, onPreview, downloadUrl, onUpload) {
+  const row = el('div', {cls: 'd-flex align-items-center border rounded p-2 mb-2 gap-2'});
+  row.appendChild(el('span', {cls: 'fw-semibold small me-auto', text: label}));
+
+  if (hasPath) {
+    // Filename chip
+    row.appendChild(el('span', {cls: 'badge bg-light text-dark border small text-truncate', attrs: {style:'max-width:160px', title: filename || ''}, text: filename || '已上传'}));
+    // Preview button
+    if (onPreview) {
+      const preBtn = el('button', {cls: 'btn btn-sm btn-outline-danger py-0 px-2', html: '<i class="bi bi-eye"></i>', attrs: {title: '预览'}});
+      preBtn.onclick = onPreview;
+      row.appendChild(preBtn);
+    }
+    // Download link
+    const dlLink = el('a', {cls: 'btn btn-sm btn-outline-secondary py-0 px-2', html: '<i class="bi bi-download"></i>', attrs: {href: downloadUrl, target: '_blank', title: '下载'}});
+    row.appendChild(dlLink);
+  } else {
+    row.appendChild(el('span', {cls: 'text-muted small', text: '未上传'}));
+  }
+
+  // Upload button (only for editable attachments, not for the certificate)
+  if (onUpload) {
+    const upBtn = el('button', {cls: 'btn btn-sm btn-outline-primary py-0 px-2', html: '<i class="bi bi-upload"></i>', attrs: {title: hasPath ? '重新上传' : '上传'}});
+    upBtn.onclick = onUpload;
+    row.appendChild(upBtn);
+  }
+  return row;
+}
+
+function openAttachmentPreview(id, kind) {
+  const panel = document.getElementById('pdf-preview-panel');
+  const body = document.getElementById('pdf-preview-body');
+  body.innerHTML = '';
+  const iframe = document.createElement('iframe');
+  iframe.src = `/api/achievements/${id}/attachment/${kind}?inline=1`;
+  iframe.style.cssText = 'width:100%;height:80vh;border:none;display:block';
+  iframe.title = 'PDF预览';
+  body.appendChild(iframe);
+  panel.style.display = '';
+  panel.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function uploadAttachment(id, kind) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.pdf';
+  input.onchange = async () => {
+    if (!input.files || !input.files[0]) return;
+    const formData = new FormData();
+    formData.append('file', input.files[0]);
+    try {
+      const r = await fetch(`/api/achievements/${id}/attachment/${kind}`, {method: 'POST', body: formData});
+      if (!r.ok) throw new Error((await r.json()).detail || '上传失败');
+      showToast('附件已上传');
+      loadDetail();
+    } catch(e) {
+      showToast('上传失败: ' + e.message, 'danger');
+    }
+  };
+  input.click();
+}
+
+// ---------------------------------------------------------------------------
+// Edit modal — fill values via .value, never via innerHTML with user data
+// ---------------------------------------------------------------------------
+
+function autofillYear(pubDateVal) {
+  const yearEl = document.getElementById('edit-year');
+  if (!yearEl || yearEl.value) return;  // don't overwrite if already filled
+  const m = pubDateVal.match(/^(\d{4})/);
+  if (m) yearEl.value = m[1];
+}
+
+function editMode() {
+  const d = currentData;
+  if (!d) return;
+
+  // Fill all fields safely using .value / .textContent
+  const fields = {
+    'edit-title': d.title || '',
+    'edit-year': d.year || '',
+    'edit-doi': d.doi || '',
+    'edit-journal': d.journal || '',
+    'edit-pub-date': d.pub_date || '',
+    'edit-volume': d.volume || '',
+    'edit-issue': d.issue || '',
+    'edit-pages': d.pages || '',
+    'edit-article-number': d.article_number || '',
+    'edit-patent-number': d.patent_number || '',
+    'edit-publication-number': d.publication_number || '',
+    'edit-patent-office': d.patent_office || '',
+    'edit-assignee': d.assignee || '',
+    'edit-filing-date': d.filing_date || '',
+    'edit-grant-date': d.grant_date || '',
+    'edit-publication-date': d.publication_date || '',
+    'edit-certificate-number': d.certificate_number || '',
+    'edit-award-org': d.award_org || '',
+    'edit-publisher': d.publisher || '',
+    'edit-url': d.url || '',
+    'edit-keywords': d.keywords || '',
+    'edit-abstract': d.abstract || '',
+    'edit-notes': d.notes || '',
+  };
+  document.getElementById('edit-verified').checked = !!d.verified;
+  for (const [id, val] of Object.entries(fields)) {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  }
+  // Selects
+  document.getElementById('edit-type').value = d.type || 'paper';
+  const awLvl = document.getElementById('edit-award-level');
+  // Find matching option or leave blank
+  const matchOpt = [...awLvl.options].find(o => o.value === (d.award_level || ''));
+  awLvl.value = matchOpt ? matchOpt.value : '';
+
+  new bootstrap.Modal(document.getElementById('editModal')).show();
+}
+
+async function saveEdit() {
+  const payload = {
+    title: document.getElementById('edit-title').value,
+    year: parseInt(document.getElementById('edit-year').value) || null,
+    doi: document.getElementById('edit-doi').value || null,
+    journal: document.getElementById('edit-journal').value || null,
+    pub_date: document.getElementById('edit-pub-date').value || null,
+    volume: document.getElementById('edit-volume').value || null,
+    issue: document.getElementById('edit-issue').value || null,
+    pages: document.getElementById('edit-pages').value || null,
+    article_number: document.getElementById('edit-article-number').value || null,
+    patent_number: document.getElementById('edit-patent-number').value || null,
+    publication_number: document.getElementById('edit-publication-number').value || null,
+    patent_office: document.getElementById('edit-patent-office').value || null,
+    assignee: document.getElementById('edit-assignee').value || null,
+    filing_date: document.getElementById('edit-filing-date').value || null,
+    grant_date: document.getElementById('edit-grant-date').value || null,
+    publication_date: document.getElementById('edit-publication-date').value || null,
+    certificate_number: document.getElementById('edit-certificate-number').value || null,
+    award_org: document.getElementById('edit-award-org').value || null,
+    award_level: document.getElementById('edit-award-level').value || null,
+    publisher: document.getElementById('edit-publisher').value || null,
+    url: document.getElementById('edit-url').value || null,
+    keywords: document.getElementById('edit-keywords').value || null,
+    abstract: document.getElementById('edit-abstract').value || null,
+    notes: document.getElementById('edit-notes').value || null,
+    verified: document.getElementById('edit-verified').checked ? 1 : 0,
+  };
+  try {
+    await apiCall('/api/achievements/' + achievementId, 'PUT', payload);
+    bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
+    showToast('保存成功');
+    loadDetail();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// API actions
+// ---------------------------------------------------------------------------
+
+async function enrichItem() {
+  showToast('正在从API获取数据...', 'info');
+  try {
+    const r = await apiCall('/api/achievements/' + achievementId + '/enrich', 'POST');
+    if (r.ok) {
+      showToast('校验完成，数据已更新');
+      loadDetail();
+    } else {
+      showToast(r.message || '未找到匹配数据', 'warning');
+    }
+  } catch(e) {
+    showToast('校验失败: ' + e.message, 'danger');
+  }
+}
+
+async function searchExternal() {
+  const modal = new bootstrap.Modal(document.getElementById('searchModal'));
+  modal.show();
+  const body = document.getElementById('search-results-body');
+  body.innerHTML = '<div class="text-center py-3"><div class="spinner-border"></div></div>';
+  try {
+    const r = await apiCall('/api/achievements/' + achievementId + '/search-external');
+    body.innerHTML = '';
+    if (!r.candidates || !r.candidates.length) {
+      body.appendChild(el('p', {cls: 'text-muted text-center py-3', text: '未找到匹配记录'}));
+      return;
+    }
+    r.candidates.forEach(c => {
+      const card = el('div', {cls: 'border rounded p-3 mb-2'});
+      card.appendChild(el('div', {cls: 'fw-semibold', text: c.title || '-'}));
+      const meta = el('div', {cls: 'small text-muted'});
+      const authorStr = (c.authors || []).slice(0,3).join(', ');
+      meta.textContent = [authorStr, c.year, c.journal].filter(Boolean).join(' · ');
+      card.appendChild(meta);
+      if (c.doi) {
+        const doiLine = el('div', {cls: 'small mt-1'});
+        const doiLink = el('a', {text: 'DOI: ' + c.doi, attrs: {href: 'https://doi.org/' + c.doi, target: '_blank'}});
+        doiLine.appendChild(doiLink);
+        card.appendChild(doiLine);
+      }
+      card.appendChild(el('div', {cls: 'small text-muted mt-1', text: '来源: ' + (c.source || '-')}));
+      body.appendChild(card);
+    });
+  } catch(e) {
+    body.innerHTML = '';
+    body.appendChild(el('p', {cls: 'text-danger', text: '加载失败: ' + e.message}));
+  }
+}
+
+async function deleteItem() {
+  if (!confirm('确认删除这条成果记录？')) return;
+  try {
+    await apiCall('/api/achievements/' + achievementId, 'DELETE');
+    showToast('已删除');
+    setTimeout(() => { window.location = '/achievements'; }, 1000);
+  } catch(e) {
+    showToast('删除失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Author order / corresponding editor
+// ---------------------------------------------------------------------------
+
+function editAuthors(authors) {
+  const list = document.getElementById('author-order-list');
+  list.innerHTML = '';
+  authors.forEach((a, idx) => {
+    const row = document.createElement('div');
+    row.className = 'author-order-row d-flex align-items-center border rounded p-2 mb-1 bg-white';
+    row.setAttribute('data-author-id', a.id);
+    row.setAttribute('draggable', 'true');
+
+    // Drag handle
+    const handle = el('i', {cls: 'bi bi-grip-vertical text-muted me-2', attrs: {style: 'cursor:grab;font-size:1.1rem'}});
+
+    // Position number (auto-updated on reorder)
+    const posNum = el('span', {cls: 'text-muted small me-2 pos-num', text: (idx + 1) + '.'});
+
+    // Name
+    const nameSpan = el('span', {cls: 'flex-grow-1', text: a.name || ''});
+
+    // Corresponding checkbox
+    const corrLabel = el('label', {cls: 'form-check-label d-flex align-items-center gap-1 ms-2', attrs: {style: 'cursor:pointer;font-size:.82rem'}});
+    const corrCheck = el('input', {attrs: {type: 'checkbox', class: 'form-check-input corr-check mt-0', style: 'cursor:pointer'}});
+    if (a.is_corresponding) corrCheck.checked = true;
+    corrLabel.appendChild(corrCheck);
+    corrLabel.appendChild(el('i', {cls: 'bi bi-envelope', attrs: {title: '通讯作者'}}));
+
+    // Up/down buttons
+    const upBtn = el('button', {cls: 'btn btn-sm btn-outline-secondary py-0 px-1 ms-1', html: '<i class="bi bi-chevron-up"></i>'});
+    const dnBtn = el('button', {cls: 'btn btn-sm btn-outline-secondary py-0 px-1 ms-1', html: '<i class="bi bi-chevron-down"></i>'});
+    upBtn.onclick = () => { const prev = row.previousElementSibling; if (prev) { list.insertBefore(row, prev); refreshPositions(); } };
+    dnBtn.onclick = () => { const next = row.nextElementSibling; if (next) { list.insertBefore(next, row); refreshPositions(); } };
+
+    row.appendChild(handle);
+    row.appendChild(posNum);
+    row.appendChild(nameSpan);
+    row.appendChild(corrLabel);
+    row.appendChild(upBtn);
+    row.appendChild(dnBtn);
+    list.appendChild(row);
+  });
+
+  // HTML5 drag-and-drop for reordering
+  let dragSrc = null;
+  list.addEventListener('dragstart', e => {
+    dragSrc = e.target.closest('.author-order-row');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  list.addEventListener('dragover', e => {
+    e.preventDefault();
+    const target = e.target.closest('.author-order-row');
+    if (target && target !== dragSrc) {
+      const rect = target.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      list.insertBefore(dragSrc, after ? target.nextSibling : target);
+      refreshPositions();
+    }
+  });
+
+  new bootstrap.Modal(document.getElementById('authorOrderModal')).show();
+}
+
+function refreshPositions() {
+  document.querySelectorAll('#author-order-list .pos-num').forEach((el, idx) => {
+    el.textContent = (idx + 1) + '.';
+  });
+}
+
+async function saveAuthorOrder() {
+  const rows = document.querySelectorAll('#author-order-list .author-order-row');
+  const payload = [];
+  rows.forEach((row, idx) => {
+    const authorId = parseInt(row.getAttribute('data-author-id'));
+    const isCorr = row.querySelector('.corr-check').checked;
+    payload.push({author_id: authorId, position: idx, is_corresponding: isCorr});
+  });
+  try {
+    const r = await apiCall('/api/achievements/' + achievementId + '/authors', 'PUT', payload);
+    bootstrap.Modal.getInstance(document.getElementById('authorOrderModal')).hide();
+    showToast('作者顺序已保存');
+    loadDetail();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Funding editor
+// ---------------------------------------------------------------------------
+
+function editFunding(fundingList) {
+  const container = document.getElementById('funding-rows');
+  container.innerHTML = '';
+  const rows = fundingList.length ? fundingList : [{funder:'', award_numbers:[]}];
+  rows.forEach(f => addFundingRow(f.funder, (f.award_numbers || []).join(', ')));
+  new bootstrap.Modal(document.getElementById('fundingModal')).show();
+}
+
+function addFundingRow(funder='', awards='') {
+  const container = document.getElementById('funding-rows');
+  const row = document.createElement('div');
+  row.className = 'row g-2 mb-2 align-items-center funding-row';
+  row.innerHTML = `
+    <div class="col-5">
+      <input type="text" class="form-control form-control-sm funding-name" placeholder="基金名称（如 NSFC）">
+    </div>
+    <div class="col-6">
+      <input type="text" class="form-control form-control-sm funding-awards" placeholder="项目编号，逗号分隔">
+    </div>
+    <div class="col-1">
+      <button class="btn btn-outline-danger btn-sm py-0 px-1" onclick="this.closest('.funding-row').remove()">
+        <i class="bi bi-x"></i>
+      </button>
+    </div>`;
+  container.appendChild(row);
+  // Set values safely via .value
+  row.querySelector('.funding-name').value = funder;
+  row.querySelector('.funding-awards').value = awards;
+}
+
+async function saveFunding() {
+  const rows = document.querySelectorAll('.funding-row');
+  const funding = [];
+  rows.forEach(row => {
+    const funder = row.querySelector('.funding-name').value.trim();
+    const awardsRaw = row.querySelector('.funding-awards').value.trim();
+    const award_numbers = awardsRaw ? awardsRaw.split(/[,，;；\n]+/).map(s=>s.trim()).filter(Boolean) : [];
+    if (funder) funding.push({funder, award_numbers});
+  });
+  try {
+    await apiCall('/api/achievements/' + achievementId, 'PUT', {funding});
+    bootstrap.Modal.getInstance(document.getElementById('fundingModal')).hide();
+    showToast('基金信息已保存');
+    loadDetail();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+loadDetail();
+</script>
+{% endblock %}

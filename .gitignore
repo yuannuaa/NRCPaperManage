@@ -1,0 +1,17 @@
+.env
+data/.env
+
+*.db
+*.sqlite
+*.sqlite3
+data/*.db
+
+uploads/
+__pycache__/
+*.py[cod]
+
+.claude/
+.agents/
+.codex/
+
+.DS_Store

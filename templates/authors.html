@@ -1,0 +1,513 @@
+{% extends "base.html" %}
+{% block title %}作者管理{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h4 class="mb-0 fw-bold">作者管理</h4>
+  <div class="d-flex gap-2">
+    <button class="btn btn-outline-success btn-sm" onclick="showMergeEnToCnModal()">
+      <i class="bi bi-arrow-bar-right me-1"></i>英文作者合并到中文
+    </button>
+    <button class="btn btn-outline-warning btn-sm" onclick="showDedupModal()">
+      <i class="bi bi-intersect me-1"></i>查重合并
+    </button>
+    <button class="btn btn-primary btn-sm" onclick="showAddModal()">
+      <i class="bi bi-plus me-1"></i>添加作者
+    </button>
+  </div>
+</div>
+
+<!-- Search -->
+<div class="card shadow-sm mb-3">
+  <div class="card-body py-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-4">
+        <input type="text" id="author-search" class="form-control" placeholder="搜索作者姓名或别名...">
+      </div>
+      <div class="col-md-4">
+        <input type="text" id="orcid-search" class="form-control" placeholder="搜索ORCID...">
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-body p-0">
+    <div id="authors-table">
+      <div class="text-center py-5"><div class="spinner-border"></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- Add Author Modal -->
+<div class="modal fade" id="addAuthorModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">添加作者</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div class="mb-3"><label class="form-label">姓名 <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" id="new-author-name"></div>
+        <div class="mb-3">
+          <label class="form-label">别名（中英文互译名，多个用分号分隔）</label>
+          <input type="text" class="form-control" id="new-author-aliases" placeholder="例：Zhang San;张三">
+        </div>
+        <div class="mb-3">
+          <label class="form-label">ORCID</label>
+          <div class="input-group">
+            <input type="text" class="form-control" id="new-author-orcid" placeholder="0000-0000-0000-0000">
+            <button class="btn btn-outline-secondary" onclick="syncOrcidPreview()">
+              <i class="bi bi-cloud-download"></i> 获取信息
+            </button>
+          </div>
+        </div>
+        <div class="mb-3"><label class="form-label">邮箱</label>
+          <input type="email" class="form-control" id="new-author-email"></div>
+        <div class="mb-3"><label class="form-label">单位</label>
+          <input type="text" class="form-control" id="new-author-affiliation"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="addAuthor()">添加</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Edit Author Modal -->
+<div class="modal fade" id="editAuthorModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">编辑作者</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <input type="hidden" id="edit-author-id">
+        <div class="mb-3"><label class="form-label">姓名 <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" id="edit-author-name"></div>
+        <div class="mb-3">
+          <label class="form-label">别名（中英文互译名，多个用分号分隔）</label>
+          <input type="text" class="form-control" id="edit-author-aliases" placeholder="例：Zhang San;张三">
+          <div class="form-text">别名可关联中英文同名，系统查重时会使用别名进行匹配</div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label">ORCID</label>
+          <input type="text" class="form-control" id="edit-author-orcid" placeholder="0000-0000-0000-0000">
+        </div>
+        <div class="mb-3"><label class="form-label">邮箱</label>
+          <input type="email" class="form-control" id="edit-author-email"></div>
+        <div class="mb-3"><label class="form-label">单位</label>
+          <input type="text" class="form-control" id="edit-author-affiliation"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveAuthorEdit()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Author Detail Modal -->
+<div class="modal fade" id="authorDetailModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title" id="author-detail-name">作者详情</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body" id="author-detail-body">
+        <div class="text-center py-4"><div class="spinner-border"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Dedup Modal -->
+<div class="modal fade" id="dedupModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-intersect me-2"></i>作者查重与合并</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small mb-3">
+          系统自动检测可能重复的作者（基于姓名相似度和别名）。点击「合并」将左侧作者合并入右侧（左侧被删除，成果转移到右侧）。
+        </p>
+        <div id="dedup-content">
+          <div class="text-center py-4"><div class="spinner-border"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Merge EN→CN Modal -->
+<div class="modal fade" id="mergeEnCnModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-arrow-bar-right me-2"></i>英文作者合并到中文</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="text-muted small mb-3">
+          系统通过拼音匹配自动识别以下中英文同名作者对。点击「确认合并」后，英文条目将被删除，
+          其成果转移到对应中文作者，英文名保留为别名。
+        </p>
+        <div id="merge-en-cn-content">
+          <div class="text-center py-4"><div class="spinner-border"></div></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-danger" id="confirm-merge-en-cn-btn" onclick="confirmMergeEnToCn(this)" disabled>
+          <i class="bi bi-check-lg me-1"></i>确认合并
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function loadAuthors() {
+  const q = document.getElementById('author-search').value.trim();
+  const orcid = document.getElementById('orcid-search').value.trim();
+  const params = new URLSearchParams({limit: 100});
+  if (q) params.set('q', q);
+  if (orcid) params.set('orcid', orcid);
+
+  const data = await apiCall('/api/authors?' + params);
+
+  if (!data.items.length) {
+    document.getElementById('authors-table').innerHTML = '<p class="text-muted text-center py-5">暂无作者</p>';
+    return;
+  }
+
+  let html = `<table class="table table-hover mb-0">
+    <thead><tr><th>姓名</th><th>别名</th><th>ORCID</th><th>单位</th><th>成果数</th><th>操作</th></tr></thead><tbody>`;
+  for (const a of data.items) {
+    const orcidLink = a.orcid
+      ? `<a href="https://orcid.org/${a.orcid}" target="_blank" class="small">${a.orcid}</a>`
+      : '<span class="text-muted small">-</span>';
+    const aliasHtml = a.aliases && a.aliases.length
+      ? a.aliases.map(al => `<span class="badge bg-light text-dark border me-1 small">${escHtml(al)}</span>`).join('')
+      : '<span class="text-muted small">-</span>';
+    html += `<tr>
+      <td><a href="#" onclick="showAuthorDetail(${a.id});return false" class="fw-semibold text-decoration-none">${escHtml(a.name)}</a></td>
+      <td>${aliasHtml}</td>
+      <td>${orcidLink}</td>
+      <td class="small text-muted">${escHtml(a.affiliation || '-')}</td>
+      <td><span class="badge bg-light text-dark border">${a.achievement_count}</span></td>
+      <td class="text-nowrap">
+        <button class="btn btn-sm btn-outline-primary py-0 px-1 me-1" onclick="showEditModal(${a.id})" title="编辑">
+          <i class="bi bi-pencil"></i>
+        </button>
+        <button class="btn btn-sm btn-outline-success py-0 px-1 me-1" onclick="gapCheck(${a.id})" title="查漏补缺" ${a.orcid ? '' : 'disabled'}>
+          <i class="bi bi-search"></i>
+        </button>
+        ${a.orcid ? `<button class="btn btn-sm btn-outline-info py-0 px-1 me-1" onclick="syncOrcid(${a.id})" title="同步ORCID">
+          <i class="bi bi-arrow-repeat"></i>
+        </button>` : ''}
+        <button class="btn btn-sm btn-outline-danger py-0 px-1" onclick="deleteAuthor(${a.id})" title="删除">
+          <i class="bi bi-trash"></i>
+        </button>
+      </td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  document.getElementById('authors-table').innerHTML = html;
+}
+
+function escHtml(str) {
+  if (!str) return '';
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+async function showAuthorDetail(id) {
+  const modal = new bootstrap.Modal(document.getElementById('authorDetailModal'));
+  modal.show();
+  const data = await apiCall(`/api/authors/${id}`);
+  document.getElementById('author-detail-name').textContent = data.name;
+
+  const achHtml = data.achievements.length
+    ? data.achievements.map(a => `<div class="d-flex justify-content-between align-items-center border-bottom py-2">
+        <a href="/achievements/${a.id}" class="text-decoration-none text-dark small">${escHtml(a.title)}</a>
+        <span class="text-muted small ms-2">${a.year || ''}</span>
+      </div>`).join('')
+    : '<p class="text-muted small">暂无关联成果</p>';
+
+  const aliasHtml = data.aliases && data.aliases.length
+    ? data.aliases.map(al => `<span class="badge bg-secondary me-1">${escHtml(al)}</span>`).join('')
+    : '<span class="text-muted small">无</span>';
+
+  document.getElementById('author-detail-body').innerHTML = `
+    <div class="row g-3 mb-3">
+      <div class="col-sm-6">${data.orcid ? `<a href="https://orcid.org/${data.orcid}" target="_blank" class="text-success"><i class="bi bi-person-badge me-1"></i>ORCID: ${data.orcid}</a>` : '<span class="text-muted">无ORCID</span>'}</div>
+      <div class="col-sm-6 text-muted small">${escHtml(data.affiliation || '')}</div>
+    </div>
+    <div class="mb-2"><span class="text-muted small me-2">别名：</span>${aliasHtml}</div>
+    <div class="fw-semibold mb-2">关联成果 (${data.achievements.length})</div>
+    <div style="max-height:300px;overflow-y:auto">${achHtml}</div>`;
+}
+
+async function showEditModal(id) {
+  const data = await apiCall(`/api/authors/${id}`);
+  document.getElementById('edit-author-id').value = id;
+  document.getElementById('edit-author-name').value = data.name || '';
+  document.getElementById('edit-author-aliases').value = (data.aliases || []).join(';');
+  document.getElementById('edit-author-orcid').value = data.orcid || '';
+  document.getElementById('edit-author-email').value = data.email || '';
+  document.getElementById('edit-author-affiliation').value = data.affiliation || '';
+  new bootstrap.Modal(document.getElementById('editAuthorModal')).show();
+}
+
+async function saveAuthorEdit() {
+  const id = document.getElementById('edit-author-id').value;
+  const aliasRaw = document.getElementById('edit-author-aliases').value.trim();
+  const aliases = aliasRaw ? aliasRaw.split(/[;；]+/).map(s=>s.trim()).filter(Boolean) : [];
+  const payload = {
+    name: document.getElementById('edit-author-name').value.trim(),
+    orcid: document.getElementById('edit-author-orcid').value.trim() || null,
+    email: document.getElementById('edit-author-email').value.trim() || null,
+    affiliation: document.getElementById('edit-author-affiliation').value.trim() || null,
+    aliases,
+  };
+  if (!payload.name) { alert('姓名不能为空'); return; }
+  try {
+    await apiCall(`/api/authors/${id}`, 'PUT', payload);
+    bootstrap.Modal.getInstance(document.getElementById('editAuthorModal')).hide();
+    showToast('保存成功');
+    loadAuthors();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+async function gapCheck(id) {
+  showToast('正在从ORCID获取成果列表...', 'info');
+  const data = await apiCall(`/api/authors/${id}/gap-check`);
+  if (!data.ok) {
+    showToast(data.message, 'warning');
+    return;
+  }
+  const missing = data.missing;
+  if (!missing.length) {
+    showToast(`ORCID中的 ${data.orcid_total} 条成果均已录入，无遗漏！`);
+    return;
+  }
+  const msg = `发现 ${missing.length} 条成果未录入！（ORCID共${data.orcid_total}条，本地${data.local_total}条）`;
+  if (confirm(msg + '\n\n前几条:\n' + missing.slice(0,3).map(w => `- ${w.title || '无标题'} (${w.year||'-'})`).join('\n') + '\n\n前往查漏补缺页面？')) {
+    window.location = '/gap-check?author_id=' + id;
+  }
+}
+
+async function syncOrcid(id) {
+  showToast('正在同步ORCID信息...', 'info');
+  try {
+    await apiCall(`/api/authors/${id}/sync-orcid`, 'POST');
+    showToast('ORCID信息已同步');
+    loadAuthors();
+  } catch(e) {
+    showToast('同步失败', 'danger');
+  }
+}
+
+async function deleteAuthor(id) {
+  if (!confirm('确认删除该作者？（不会删除其成果记录）')) return;
+  await apiCall(`/api/authors/${id}`, 'DELETE');
+  showToast('已删除');
+  loadAuthors();
+}
+
+function showAddModal() {
+  document.getElementById('new-author-name').value = '';
+  document.getElementById('new-author-aliases').value = '';
+  document.getElementById('new-author-orcid').value = '';
+  document.getElementById('new-author-email').value = '';
+  document.getElementById('new-author-affiliation').value = '';
+  new bootstrap.Modal(document.getElementById('addAuthorModal')).show();
+}
+
+async function syncOrcidPreview() {
+  const orcid = document.getElementById('new-author-orcid').value.trim();
+  if (!orcid) return;
+  try {
+    showToast('获取ORCID信息...', 'info');
+    const profileR = await fetch(`https://pub.orcid.org/v3.0/${orcid}/person`, {
+      headers: {Accept: 'application/vnd.orcid+json'}
+    });
+    if (profileR.ok) {
+      const data = await profileR.json();
+      const given = data.name?.['given-names']?.value || '';
+      const family = data.name?.['family-name']?.value || '';
+      if (given || family) {
+        document.getElementById('new-author-name').value = `${given} ${family}`.trim();
+        showToast('已填充ORCID信息');
+      }
+    }
+  } catch(e) {
+    showToast('ORCID查询失败', 'warning');
+  }
+}
+
+async function addAuthor() {
+  const name = document.getElementById('new-author-name').value.trim();
+  if (!name) { alert('请填写姓名'); return; }
+
+  const formData = new FormData();
+  formData.append('name', name);
+  const orcid = document.getElementById('new-author-orcid').value.trim();
+  if (orcid) formData.append('orcid', orcid);
+  const email = document.getElementById('new-author-email').value.trim();
+  if (email) formData.append('email', email);
+  const aff = document.getElementById('new-author-affiliation').value.trim();
+  if (aff) formData.append('affiliation', aff);
+
+  try {
+    const resp = await fetch('/api/authors', {method:'POST', body: formData});
+    if (!resp.ok) {
+      const err = await resp.json();
+      throw new Error(err.detail || '添加失败');
+    }
+    const newAuthor = await resp.json();
+    // Save aliases via PUT
+    const aliasRaw = document.getElementById('new-author-aliases').value.trim();
+    if (aliasRaw && newAuthor.id) {
+      const aliases = aliasRaw.split(/[;；]+/).map(s=>s.trim()).filter(Boolean);
+      if (aliases.length) {
+        await apiCall(`/api/authors/${newAuthor.id}`, 'PUT', {aliases});
+      }
+    }
+    bootstrap.Modal.getInstance(document.getElementById('addAuthorModal')).hide();
+    showToast('添加成功');
+    loadAuthors();
+  } catch(e) {
+    showToast(e.message || '添加失败', 'danger');
+  }
+}
+
+// ---- Merge EN→CN ----
+async function showMergeEnToCnModal() {
+  const modal = new bootstrap.Modal(document.getElementById('mergeEnCnModal'));
+  modal.show();
+  const content = document.getElementById('merge-en-cn-content');
+  const confirmBtn = document.getElementById('confirm-merge-en-cn-btn');
+  content.innerHTML = '<div class="text-center py-4"><div class="spinner-border"></div></div>';
+  confirmBtn.disabled = true;
+  try {
+    const data = await apiCall('/api/authors/preview-merge-en-to-cn');
+    const pairs = data.pairs;
+    if (!pairs.length) {
+      content.innerHTML = '<div class="alert alert-success mb-0">未检测到可合并的中英文同名对</div>';
+      return;
+    }
+    let html = `<div class="small text-muted mb-2">检测到 <strong>${pairs.length}</strong> 对中英文同名作者：</div>
+      <div style="max-height:360px;overflow-y:auto">`;
+    for (const p of pairs) {
+      html += `<div class="d-flex align-items-center border rounded px-3 py-2 mb-2">
+        <span class="badge bg-danger me-2">删除</span>
+        <span class="text-muted me-2">${escHtml(p.en_name)}</span>
+        <i class="bi bi-arrow-right mx-2 text-secondary"></i>
+        <span class="badge bg-success me-2">保留</span>
+        <span class="fw-semibold">${escHtml(p.cn_name)}</span>
+        <span class="text-muted small ms-2">（英文名作为别名）</span>
+      </div>`;
+    }
+    html += '</div>';
+    content.innerHTML = html;
+    confirmBtn.disabled = false;
+  } catch(e) {
+    content.innerHTML = `<div class="alert alert-danger">加载失败: ${escHtml(e.message)}</div>`;
+  }
+}
+
+async function confirmMergeEnToCn(btn) {
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>合并中...';
+  try {
+    const data = await apiCall('/api/authors/merge-en-to-cn', 'POST');
+    bootstrap.Modal.getInstance(document.getElementById('mergeEnCnModal')).hide();
+    showToast(`合并完成：${data.merged_count} 个英文作者已并入对应中文作者`);
+    loadAuthors();
+  } catch(e) {
+    showToast('合并失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>确认合并';
+  }
+}
+
+// ---- Dedup ----
+async function showDedupModal() {
+  const modal = new bootstrap.Modal(document.getElementById('dedupModal'));
+  modal.show();
+  const container = document.getElementById('dedup-content');
+  container.innerHTML = '<div class="text-center py-4"><div class="spinner-border"></div></div>';
+  try {
+    const data = await apiCall('/api/authors/find-similar');
+    renderDedupPairs(data.pairs);
+  } catch(e) {
+    container.innerHTML = `<div class="alert alert-danger">加载失败: ${escHtml(e.message)}</div>`;
+  }
+}
+
+function renderDedupPairs(pairs) {
+  const container = document.getElementById('dedup-content');
+  if (!pairs.length) {
+    container.innerHTML = '<div class="alert alert-success">未发现可能重复的作者</div>';
+    return;
+  }
+  let html = `<div class="small text-muted mb-2">发现 ${pairs.length} 对可能重复的作者：</div>`;
+  for (const p of pairs) {
+    const aliasA = (p.a.aliases||[]).join(', ') || '';
+    const aliasB = (p.b.aliases||[]).join(', ') || '';
+    html += `<div class="border rounded p-3 mb-2 d-flex align-items-center gap-2">
+      <div class="flex-grow-1 text-center">
+        <div class="fw-semibold">${escHtml(p.a.name)}</div>
+        ${aliasA ? `<div class="text-muted small">别名: ${escHtml(aliasA)}</div>` : ''}
+        <div class="text-muted small">ID: ${p.a.id}</div>
+      </div>
+      <div class="text-center px-2">
+        <div class="text-warning"><i class="bi bi-arrow-left-right fs-5"></i></div>
+        <div class="text-muted" style="font-size:.7rem">${escHtml(p.reason)}</div>
+      </div>
+      <div class="flex-grow-1 text-center">
+        <div class="fw-semibold">${escHtml(p.b.name)}</div>
+        ${aliasB ? `<div class="text-muted small">别名: ${escHtml(aliasB)}</div>` : ''}
+        <div class="text-muted small">ID: ${p.b.id}</div>
+      </div>
+      <div class="d-flex flex-column gap-1 ms-2">
+        <button class="btn btn-sm btn-outline-danger" onclick="mergeAuthors(${p.a.id},${p.b.id})" title="将左侧合并到右侧（删除左侧）">
+          <i class="bi bi-arrow-right me-1"></i>合并→右
+        </button>
+        <button class="btn btn-sm btn-outline-warning" onclick="mergeAuthors(${p.b.id},${p.a.id})" title="将右侧合并到左侧（删除右侧）">
+          <i class="bi bi-arrow-left me-1"></i>合并→左
+        </button>
+      </div>
+    </div>`;
+  }
+  container.innerHTML = html;
+}
+
+async function mergeAuthors(fromId, toId) {
+  if (!confirm('确认合并？源作者将被删除，其成果将转移到目标作者，源名字将作为目标的别名保留。')) return;
+  try {
+    const r = await apiCall(`/api/authors/${fromId}/merge-into/${toId}`, 'POST');
+    showToast('合并成功');
+    loadAuthors();
+    showDedupModal(); // refresh dedup list
+  } catch(e) {
+    showToast('合并失败: ' + e.message, 'danger');
+  }
+}
+
+let searchTimer;
+['author-search', 'orcid-search'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadAuthors, 400);
+  });
+});
+
+loadAuthors();
+</script>
+{% endblock %}

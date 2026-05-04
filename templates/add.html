@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% block title %}手动录入{% endblock %}
+{% block content %}
+<div class="d-flex align-items-center mb-4">
+  <h4 class="mb-0 fw-bold">手动录入成果</h4>
+</div>
+
+<div class="card shadow-sm" style="max-width:760px">
+  <div class="card-body">
+    <!-- DOI quick-fill -->
+    <div class="alert alert-info d-flex align-items-center mb-4 py-2">
+      <i class="bi bi-magic me-2 fs-5"></i>
+      <div class="flex-grow-1">
+        <strong>快速填充：</strong>输入DOI自动从CrossRef获取信息
+      </div>
+      <div class="d-flex gap-2 ms-3">
+        <input type="text" id="doi-quick" class="form-control form-control-sm" placeholder="10.xxxx/..." style="width:200px">
+        <button class="btn btn-info btn-sm" onclick="fetchByDoi()">
+          <i class="bi bi-search"></i> 获取
+        </button>
+      </div>
+    </div>
+
+    <form id="add-form" onsubmit="submitForm(event)">
+      <div class="row g-3">
+        <div class="col-md-3">
+          <label class="form-label">类型 <span class="text-danger">*</span></label>
+          <select class="form-select" name="type" id="form-type" onchange="toggleTypeFields()">
+            <option value="paper">论文</option>
+            <option value="patent">专利</option>
+            <option value="award">获奖</option>
+            <option value="other">其他</option>
+          </select>
+        </div>
+        <div class="col-md-9">
+          <label class="form-label">标题 <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" name="title" required placeholder="成果标题">
+        </div>
+        <div class="col-12">
+          <label class="form-label">作者（多个用分号分隔）</label>
+          <input type="text" class="form-control" name="author_names" placeholder="张三;李四;王五">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">年份</label>
+          <input type="number" class="form-control" name="year" placeholder="2024">
+        </div>
+
+        <!-- Paper fields -->
+        <div id="paper-fields" class="col-12 row g-3">
+          <div class="col-md-9">
+            <label class="form-label">DOI</label>
+            <input type="text" class="form-control" name="doi" placeholder="10.xxxx/...">
+          </div>
+          <div class="col-12">
+            <label class="form-label">期刊/会议名称</label>
+            <input type="text" class="form-control" name="journal" placeholder="期刊或会议名称">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">卷</label>
+            <input type="text" class="form-control" name="volume">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">期</label>
+            <input type="text" class="form-control" name="issue">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">页码</label>
+            <input type="text" class="form-control" name="pages">
+          </div>
+          <div class="col-md-9">
+            <label class="form-label">出版商</label>
+            <input type="text" class="form-control" name="publisher">
+          </div>
+        </div>
+
+        <!-- Patent fields -->
+        <div id="patent-fields" class="col-12 row g-3" style="display:none">
+          <div class="col-md-6">
+            <label class="form-label">专利号</label>
+            <input type="text" class="form-control" name="patent_number" placeholder="CN123456A">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">专利局</label>
+            <input type="text" class="form-control" name="patent_office" placeholder="CN/US/EP">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">申请日</label>
+            <input type="text" class="form-control" name="filing_date" placeholder="2023-01-01">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">授权日</label>
+            <input type="text" class="form-control" name="grant_date" placeholder="2024-06-01">
+          </div>
+          <div class="col-md-9">
+            <label class="form-label">专利权人</label>
+            <input type="text" class="form-control" name="assignee">
+          </div>
+        </div>
+
+        <!-- Award fields -->
+        <div id="award-fields" class="col-12 row g-3" style="display:none">
+          <div class="col-md-8">
+            <label class="form-label">颁奖机构</label>
+            <input type="text" class="form-control" name="award_org">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">奖项级别</label>
+            <select class="form-select" name="award_level">
+              <option value="">请选择</option>
+              <option value="国家级">国家级</option>
+              <option value="省级">省级</option>
+              <option value="市级">市级</option>
+              <option value="校级">校级</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="col-12">
+          <label class="form-label">关键词</label>
+          <input type="text" class="form-control" name="keywords" placeholder="关键词1; 关键词2">
+        </div>
+        <div class="col-12">
+          <label class="form-label">摘要</label>
+          <textarea class="form-control" name="abstract" rows="3"></textarea>
+        </div>
+        <div class="col-12">
+          <label class="form-label">备注</label>
+          <textarea class="form-control" name="notes" rows="2"></textarea>
+        </div>
+
+        <div class="col-12 d-flex gap-2">
+          <button type="submit" class="btn btn-primary px-4">
+            <i class="bi bi-save me-1"></i>保存
+          </button>
+          <a href="/achievements" class="btn btn-outline-secondary">取消</a>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+function toggleTypeFields() {
+  const type = document.getElementById('form-type').value;
+  document.getElementById('paper-fields').style.display = type === 'paper' ? '' : 'none';
+  document.getElementById('patent-fields').style.display = type === 'patent' ? '' : 'none';
+  document.getElementById('award-fields').style.display = type === 'award' ? '' : 'none';
+}
+
+async function fetchByDoi() {
+  const doi = document.getElementById('doi-quick').value.trim();
+  if (!doi) return;
+  try {
+    showToast('正在从CrossRef获取...', 'info');
+    const r = await fetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, {
+      headers: {Accept: 'application/json'}
+    });
+    if (!r.ok) throw new Error('未找到DOI');
+    const data = (await r.json()).message;
+
+    // Fill form
+    const form = document.getElementById('add-form');
+    const titles = data.title || [];
+    if (titles.length) form.title.value = titles[0];
+    form.doi.value = data.DOI || '';
+
+    const journals = data['container-title'] || [];
+    if (journals.length) form.journal.value = journals[0];
+    if (data.volume) form.volume.value = data.volume;
+    if (data.issue) form.issue.value = data.issue;
+    if (data.page) form.pages.value = data.page;
+    if (data.publisher) form.publisher.value = data.publisher;
+
+    const pub = data.published || data['published-print'] || data['published-online'];
+    if (pub && pub['date-parts'] && pub['date-parts'][0]) {
+      form.year.value = pub['date-parts'][0][0];
+    }
+
+    const authors = (data.author || []).map(a => [a.given, a.family].filter(Boolean).join(' '));
+    form.author_names.value = authors.join(';');
+
+    if (data.abstract) form.abstract.value = data.abstract;
+
+    showToast('已从CrossRef填充数据');
+  } catch(e) {
+    showToast(e.message || 'DOI查询失败', 'danger');
+  }
+}
+
+async function submitForm(e) {
+  e.preventDefault();
+  const formData = new FormData(e.target);
+
+  const r = await fetch('/api/achievements', {
+    method: 'POST',
+    body: formData,
+  });
+  if (r.ok) {
+    const data = await r.json();
+    showToast('录入成功');
+    setTimeout(() => window.location = `/achievements/${data.id}`, 800);
+  } else {
+    showToast('录入失败', 'danger');
+  }
+}
+</script>
+{% endblock %}

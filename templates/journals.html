@@ -1,0 +1,459 @@
+{% extends "base.html" %}
+{% block title %}期刊管理{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h4 class="mb-0 fw-bold">期刊管理</h4>
+  <div class="d-flex gap-2">
+    <button class="btn btn-outline-secondary btn-sm" onclick="syncJournals(this)">
+      <i class="bi bi-arrow-repeat me-1"></i>从文章同步
+    </button>
+    <button class="btn btn-outline-info btn-sm" onclick="batchEnrichJournals(this)" title="对缺少ISSN/出版商的期刊，通过CrossRef自动补全">
+      <i class="bi bi-cloud-download me-1"></i>批量补全信息
+    </button>
+    <button class="btn btn-primary btn-sm" onclick="showAddModal()">
+      <i class="bi bi-plus me-1"></i>添加期刊
+    </button>
+  </div>
+</div>
+
+<!-- 搜索/过滤 -->
+<div class="card shadow-sm mb-3">
+  <div class="card-body py-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-4">
+        <input type="text" id="journal-search" class="form-control" placeholder="搜索期刊名称或缩写...">
+      </div>
+      <div class="col-md-3">
+        <select id="db-filter" class="form-select">
+          <option value="">全部数据库</option>
+          <option>SCI</option><option>SCIE</option><option>EI</option>
+          <option>CSSCI</option><option>CSCD</option><option>北大核心</option>
+          <option>Scopus</option><option>ESCI</option>
+        </select>
+      </div>
+      <div class="col-md-2">
+        <select id="cat-filter" class="form-select">
+          <option value="">期刊+会议</option>
+          <option value="journal">仅期刊</option>
+          <option value="conference">仅会议</option>
+        </select>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="journals-wrap">
+  <div class="text-center py-5"><div class="spinner-border"></div></div>
+</div>
+
+<!-- 添加/编辑 Modal -->
+<div class="modal fade" id="journalModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="modal-title">添加期刊</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="edit-id">
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label">全称 <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" id="f-name">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">缩写/英文名</label>
+            <input type="text" class="form-control" id="f-abbr">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">类别</label>
+            <select class="form-select" id="f-category">
+              <option value="journal">期刊</option>
+              <option value="conference">会议</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">ISSN</label>
+            <input type="text" class="form-control" id="f-issn" placeholder="例：1005-6734">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">影响因子 (IF)</label>
+            <input type="number" step="0.001" class="form-control" id="f-if">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">IF 年份</label>
+            <input type="number" class="form-control" id="f-if-year" placeholder="例：2024">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">分区</label>
+            <select class="form-select" id="f-quartile">
+              <option value="">—</option>
+              <option>Q1</option><option>Q2</option><option>Q3</option><option>Q4</option>
+              <option>中科院1区</option><option>中科院2区</option>
+              <option>中科院3区</option><option>中科院4区</option>
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">出版商</label>
+            <input type="text" class="form-control" id="f-publisher">
+          </div>
+          <div class="col-12">
+            <label class="form-label">收录数据库</label>
+            <div class="d-flex flex-wrap gap-2" id="db-checkboxes"></div>
+          </div>
+          <div class="col-12">
+            <label class="form-label">备注</label>
+            <textarea class="form-control" id="f-notes" rows="2"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveJournal()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 详情 Modal -->
+<div class="modal fade" id="detailModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="detail-title"></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="detail-body">
+        <div class="text-center py-4"><div class="spinner-border"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const KNOWN_DBS = ['SCI','SCIE','EI','CSSCI','CSCD','北大核心','Scopus','ESCI','A&HCI','SSCI'];
+const DB_COLORS = {
+  'SCI':'bg-danger','SCIE':'bg-danger','EI':'bg-primary','CSSCI':'bg-warning text-dark',
+  'CSCD':'bg-warning text-dark','北大核心':'bg-warning text-dark',
+  'Scopus':'bg-info text-dark','ESCI':'bg-secondary','A&HCI':'bg-dark','SSCI':'bg-dark',
+};
+
+let journals = [];
+let searchTimer;
+
+function dbBadge(name) {
+  const cls = DB_COLORS[name] || 'bg-secondary';
+  return `<span class="badge ${cls} me-1">${name}</span>`;
+}
+
+// ---------- 渲染 ----------
+function renderAll(items) {
+  const wrap = document.getElementById('journals-wrap');
+  if (!items.length) {
+    wrap.innerHTML = '<div class="card shadow-sm"><div class="card-body text-center text-muted py-5">暂无记录，点击「从文章同步」或「添加期刊」</div></div>';
+    return;
+  }
+
+  const journals_items = items.filter(j => j.category !== 'conference');
+  const conf_items     = items.filter(j => j.category === 'conference');
+
+  wrap.innerHTML = '';
+  if (journals_items.length) wrap.appendChild(buildSection('期刊', 'bi-journal-text', journals_items));
+  if (conf_items.length)     wrap.appendChild(buildSection('会议', 'bi-mic-fill', conf_items));
+}
+
+function buildSection(title, icon, items) {
+  const section = document.createElement('div');
+  section.className = 'mb-4';
+  section.innerHTML = `<h6 class="text-muted fw-semibold mb-2"><i class="bi ${icon} me-1"></i>${title}（${items.length}）</h6>`;
+
+  const card = document.createElement('div');
+  card.className = 'card shadow-sm';
+
+  let html = `<table class="table table-hover mb-0">
+    <thead><tr>
+      <th>名称</th>
+      <th style="width:80px">缩写</th>
+      <th style="width:100px">影响因子</th>
+      <th style="width:60px">分区</th>
+      <th>收录数据库</th>
+      <th style="width:55px" class="text-center">论文数</th>
+      <th style="width:100px">操作</th>
+    </tr></thead><tbody>`;
+
+  for (const j of items) {
+    const ifStr = j.impact_factor != null
+      ? `<span class="fw-semibold text-success">${j.impact_factor.toFixed(3)}</span><small class="text-muted ms-1">${j.if_year||''}</small>`
+      : '<span class="text-muted small">待补充</span>';
+    const dbs = (j.databases||[]).length
+      ? (j.databases||[]).map(dbBadge).join('')
+      : '<span class="text-muted small">待补充</span>';
+    const qtl = j.quartile ? `<span class="badge bg-light text-dark border">${j.quartile}</span>` : '—';
+    const needFill = (!j.databases || !j.databases.length || j.impact_factor == null)
+      ? '<i class="bi bi-exclamation-circle text-warning ms-1" title="信息待补充"></i>' : '';
+
+    html += `<tr>
+      <td>
+        <a href="#" class="text-decoration-none fw-semibold" onclick="showDetail(${j.id});return false">${escText(j.name)}</a>${needFill}
+        ${j.issn?`<small class="text-muted ms-2 d-none d-lg-inline">${j.issn}</small>`:''}
+      </td>
+      <td class="small text-muted">${escText(j.abbr||'')}</td>
+      <td>${ifStr}</td>
+      <td>${qtl}</td>
+      <td>${dbs}</td>
+      <td class="text-center"><span class="badge bg-light text-dark border">${j.paper_count}</span></td>
+      <td>
+        <button class="btn btn-xs btn-outline-primary btn-sm py-0 px-2 me-1" onclick="showEditModal(${j.id})" title="编辑"><i class="bi bi-pencil"></i></button>
+        <button class="btn btn-xs btn-outline-info btn-sm py-0 px-2 me-1" onclick="enrichJournal(${j.id}, this)" title="从CrossRef自动补全ISSN/出版商"><i class="bi bi-cloud-download"></i></button>
+        <button class="btn btn-xs btn-outline-danger btn-sm py-0 px-2" onclick="deleteJournal(${j.id},'${escAttr(j.name)}')" title="删除"><i class="bi bi-trash"></i></button>
+      </td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  card.innerHTML = html;
+  section.appendChild(card);
+  return section;
+}
+
+// ---------- 加载 ----------
+async function loadJournals() {
+  const q = document.getElementById('journal-search').value.trim();
+  const dbf = document.getElementById('db-filter').value;
+  const cat = document.getElementById('cat-filter').value;
+  const params = new URLSearchParams({limit: 500});
+  if (q)   params.set('q', q);
+  if (dbf) params.set('db_filter', dbf);
+  if (cat) params.set('category', cat);
+  try {
+    const data = await apiCall('/api/journals?' + params);
+    journals = data.items;
+    renderAll(journals);
+  } catch(e) {
+    document.getElementById('journals-wrap').innerHTML =
+      `<div class="alert alert-danger">加载失败: ${e.message}</div>`;
+  }
+}
+
+['journal-search','db-filter','cat-filter'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadJournals, 300);
+  });
+});
+
+// ---------- 同步 ----------
+async function syncJournals(btn) {
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>同步中…';
+  try {
+    const r = await apiCall('/api/journals/sync', 'POST');
+    showToast(`同步完成：新增 ${r.created} 条，已存在 ${r.skipped} 条`);
+    loadJournals();
+  } catch(e) {
+    showToast('同步失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>从文章同步';
+  }
+}
+
+// ---------- CrossRef 单条期刊补全 ----------
+async function enrichJournal(id, btn) {
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+  try {
+    const r = await apiCall(`/api/journals/${id}/enrich`, 'POST');
+    if (r.ok && Object.keys(r.changed).length > 0) {
+      const keys = Object.keys(r.changed).join('、');
+      showToast(`已补全：${keys}`);
+      loadJournals();
+    } else if (r.ok) {
+      showToast('信息已完整，无需补全', 'info');
+    } else {
+      showToast(r.message || 'CrossRef中未找到', 'warning');
+    }
+  } catch(e) {
+    showToast('查询失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-cloud-download"></i>';
+  }
+}
+
+// ---------- CrossRef 批量补全 ----------
+async function batchEnrichJournals(btn) {
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>查询中…';
+  try {
+    const r = await apiCall('/api/journals/batch-enrich', 'POST');
+    showToast(`批量补全完成：更新 ${r.updated} 条，未找到 ${r.skipped} 条`);
+    loadJournals();
+  } catch(e) {
+    showToast('批量补全失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-cloud-download me-1"></i>批量补全信息';
+  }
+}
+
+// ---------- 数据库复选框 ----------
+function buildDbCheckboxes(selected=[]) {
+  const wrap = document.getElementById('db-checkboxes');
+  wrap.innerHTML = '';
+  for (const db of KNOWN_DBS) {
+    const d = document.createElement('div');
+    d.className = 'form-check form-check-inline';
+    d.innerHTML = `<input class="form-check-input db-check" type="checkbox" id="chk-${db}" value="${db}" ${selected.includes(db)?'checked':''}>
+      <label class="form-check-label" for="chk-${db}">${db}</label>`;
+    wrap.appendChild(d);
+  }
+}
+function getSelectedDbs() {
+  return [...document.querySelectorAll('.db-check:checked')].map(c => c.value);
+}
+
+// ---------- 添加 ----------
+function showAddModal() {
+  document.getElementById('modal-title').textContent = '添加期刊/会议';
+  document.getElementById('edit-id').value = '';
+  ['f-name','f-abbr','f-issn','f-if','f-if-year','f-publisher','f-notes'].forEach(id =>
+    document.getElementById(id).value = '');
+  document.getElementById('f-quartile').value = '';
+  document.getElementById('f-category').value = 'journal';
+  buildDbCheckboxes();
+  new bootstrap.Modal(document.getElementById('journalModal')).show();
+}
+
+// ---------- 编辑 ----------
+function showEditModal(id) {
+  const j = journals.find(x => x.id === id);
+  if (!j) return;
+  document.getElementById('modal-title').textContent = '编辑';
+  document.getElementById('edit-id').value = id;
+  document.getElementById('f-name').value = j.name || '';
+  document.getElementById('f-abbr').value = j.abbr || '';
+  document.getElementById('f-issn').value = j.issn || '';
+  document.getElementById('f-if').value = j.impact_factor != null ? j.impact_factor : '';
+  document.getElementById('f-if-year').value = j.if_year || '';
+  document.getElementById('f-quartile').value = j.quartile || '';
+  document.getElementById('f-publisher').value = j.publisher || '';
+  document.getElementById('f-category').value = j.category || 'journal';
+  document.getElementById('f-notes').value = j.notes || '';
+  buildDbCheckboxes(j.databases || []);
+  new bootstrap.Modal(document.getElementById('journalModal')).show();
+}
+
+// ---------- 保存 ----------
+async function saveJournal() {
+  const id = document.getElementById('edit-id').value;
+  const payload = {
+    name: document.getElementById('f-name').value.trim(),
+    abbr: document.getElementById('f-abbr').value.trim(),
+    issn: document.getElementById('f-issn').value.trim(),
+    impact_factor: parseFloat(document.getElementById('f-if').value) || null,
+    if_year: parseInt(document.getElementById('f-if-year').value) || null,
+    quartile: document.getElementById('f-quartile').value,
+    publisher: document.getElementById('f-publisher').value.trim(),
+    category: document.getElementById('f-category').value,
+    databases: getSelectedDbs(),
+    notes: document.getElementById('f-notes').value.trim(),
+  };
+  if (!payload.name) { showToast('请输入名称', 'danger'); return; }
+  try {
+    if (id) {
+      await apiCall(`/api/journals/${id}`, 'PUT', payload);
+      showToast('已更新');
+    } else {
+      await apiCall('/api/journals', 'POST', payload);
+      showToast('已添加');
+    }
+    bootstrap.Modal.getInstance(document.getElementById('journalModal')).hide();
+    loadJournals();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------- 删除 ----------
+async function deleteJournal(id, name) {
+  if (!confirm(`确定删除「${name}」？关联的论文不受影响。`)) return;
+  try {
+    await apiCall(`/api/journals/${id}`, 'DELETE');
+    showToast('已删除');
+    loadJournals();
+  } catch(e) {
+    showToast('删除失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------- 详情弹窗 ----------
+async function showDetail(id) {
+  const modal = new bootstrap.Modal(document.getElementById('detailModal'));
+  document.getElementById('detail-body').innerHTML = '<div class="text-center py-4"><div class="spinner-border"></div></div>';
+  modal.show();
+  try {
+    const j = await apiCall(`/api/journals/${id}`);
+    document.getElementById('detail-title').textContent = j.name;
+    const catLabel = j.category === 'conference' ? '会议' : '期刊';
+    const catIcon  = j.category === 'conference'
+      ? '<i class="bi bi-mic-fill text-info me-1"></i>' : '<i class="bi bi-journal-text text-muted me-1"></i>';
+    const dbs = (j.databases||[]).map(dbBadge).join(' ') || '<span class="text-muted">未配置</span>';
+
+    let html = `<div class="d-flex flex-wrap gap-3 mb-3 align-items-center">
+      <span class="badge bg-light text-dark border">${catIcon}${catLabel}</span>`;
+    if (j.impact_factor != null)
+      html += `<div><div class="text-muted small">影响因子</div><div class="fs-5 fw-bold text-success">${j.impact_factor.toFixed(3)} <small class="text-muted">${j.if_year||''}</small></div></div>`;
+    if (j.quartile)
+      html += `<div><div class="text-muted small">分区</div><div class="fw-semibold">${j.quartile}</div></div>`;
+    if (j.issn)
+      html += `<div><div class="text-muted small">ISSN</div><div>${j.issn}</div></div>`;
+    if (j.abbr)
+      html += `<div><div class="text-muted small">缩写</div><div>${j.abbr}</div></div>`;
+    html += `</div>
+    <div class="mb-3"><div class="text-muted small mb-1">收录数据库</div>${dbs}</div>`;
+    if (j.publisher) html += `<div class="mb-2 small text-muted">出版商：${escText(j.publisher)}</div>`;
+    if (j.notes) html += `<div class="mb-3 small border rounded p-2 bg-light">${escText(j.notes)}</div>`;
+
+    // 关联论文
+    html += `<div class="mt-3"><div class="d-flex align-items-center mb-2">
+      <span class="fw-semibold">关联论文</span>
+      <span class="badge bg-light text-dark border ms-2">${j.paper_count}</span>
+    </div>`;
+    if (j.paper_count > 0) {
+      const res = await apiCall(`/api/achievements?limit=100`);
+      const papers = res.items.filter(p => p.journal === j.name);
+      if (papers.length) {
+        html += '<div class="list-group list-group-flush">';
+        for (const p of papers) {
+          const authors = (p.authors||[]).slice(0,3).map(a=>a.name).join(', ');
+          html += `<a href="/achievements/${p.id}" class="list-group-item list-group-item-action px-0 py-2 border-0 border-bottom">
+            <div class="text-dark small fw-semibold">${escText(p.title)}</div>
+            <div class="text-muted" style="font-size:.78rem">${escText(authors)} · ${p.year||'—'}</div>
+          </a>`;
+        }
+        html += '</div>';
+      }
+    } else {
+      html += '<div class="text-muted small">暂无关联论文</div>';
+    }
+    html += '</div>';
+    document.getElementById('detail-body').innerHTML = html;
+  } catch(e) {
+    document.getElementById('detail-body').innerHTML = `<div class="alert alert-danger">加载失败: ${e.message}</div>`;
+  }
+}
+
+function escText(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function escAttr(s) {
+  if (!s) return '';
+  return String(s).replace(/'/g,"\\'").replace(/"/g,'&quot;');
+}
+
+loadJournals();
+</script>
+{% endblock %}

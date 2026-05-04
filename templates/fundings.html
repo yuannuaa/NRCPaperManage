@@ -1,0 +1,883 @@
+{% extends "base.html" %}
+{% block title %}基金管理{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h4 class="mb-0 fw-bold">基金管理</h4>
+  <div class="d-flex gap-2">
+    <button class="btn btn-outline-secondary btn-sm" onclick="syncFunds(this)" title="从已有成果中自动创建基金记录">
+      <i class="bi bi-arrow-repeat me-1"></i>从成果同步
+    </button>
+    <button class="btn btn-outline-warning btn-sm" onclick="normalizeFunds(this)" title="将成果中的基金名称统一为规范名称">
+      <i class="bi bi-magic me-1"></i>规范化全部成果
+    </button>
+    <button class="btn btn-primary btn-sm" onclick="showAddFundModal()">
+      <i class="bi bi-plus me-1"></i>新增基金机构
+    </button>
+  </div>
+</div>
+
+<!-- Tabs -->
+<ul class="nav nav-tabs mb-3">
+  <li class="nav-item">
+    <a class="nav-link active" id="tab-org" href="#" onclick="switchTab('org'); return false;">
+      <i class="bi bi-building me-1"></i>按基金机构
+    </a>
+  </li>
+  <li class="nav-item">
+    <a class="nav-link" id="tab-grant" href="#" onclick="switchTab('grant'); return false;">
+      <i class="bi bi-hash me-1"></i>按项目号
+    </a>
+  </li>
+</ul>
+
+<!-- Search bar -->
+<div class="card shadow-sm mb-3">
+  <div class="card-body py-2">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-5">
+        <input type="text" id="fund-search" class="form-control form-control-sm"
+               placeholder="搜索基金名称 / 别名 / 项目号...">
+      </div>
+      <div class="col-md-3">
+        <select id="cat-filter" class="form-select form-select-sm">
+          <option value="">全部类别</option>
+          <option>国家级</option><option>省级</option><option>国际</option><option>其他</option>
+        </select>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Pane: 按基金机构 -->
+<div id="pane-org">
+  <div id="funds-wrap">
+    <div class="text-center py-5"><div class="spinner-border"></div></div>
+  </div>
+</div>
+
+<!-- Pane: 按项目号 -->
+<div id="pane-grant" style="display:none">
+  <div id="grants-wrap">
+    <div class="text-center py-5"><div class="spinner-border"></div></div>
+  </div>
+</div>
+
+<!-- =============================== Modals =============================== -->
+
+<!-- 新增 / 编辑 基金机构 -->
+<div class="modal fade" id="fundModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="fund-modal-title">新增基金机构</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="f-id">
+        <div class="row g-3">
+          <div class="col-md-8">
+            <label class="form-label">规范名称 <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" id="f-name" placeholder="如：国家自然科学基金">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">类别</label>
+            <select class="form-select" id="f-category">
+              <option value="">请选择</option>
+              <option>国家级</option><option>省级</option><option>国际</option><option>其他</option>
+            </select>
+          </div>
+          <div class="col-12">
+            <label class="form-label">别名 / 缩写
+              <span class="text-muted small">（一行一个，如 NSFC、国自然）</span>
+            </label>
+            <textarea class="form-control" id="f-aliases" rows="3" placeholder="每行一个别名"></textarea>
+          </div>
+          <div class="col-12">
+            <label class="form-label">备注</label>
+            <input type="text" class="form-control" id="f-notes">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveFund()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 合并基金机构 -->
+<div class="modal fade" id="mergeFundModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">合并基金机构</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted">将"<strong id="merge-fund-src-name"></strong>"下的所有项目号迁移到另一机构，并删除源记录。</p>
+        <label class="form-label">合并目标（保留）</label>
+        <select class="form-select" id="merge-fund-target"></select>
+        <input type="hidden" id="merge-fund-src-id">
+        <div class="alert alert-warning small mt-3 mb-0">
+          <i class="bi bi-exclamation-triangle me-1"></i>
+          此操作同步更新成果记录中的基金名称，不可撤销。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-danger" onclick="doMergeFund()">确认合并</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑项目号 -->
+<div class="modal fade" id="grantModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">编辑项目号</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="g-id">
+        <div class="row g-3">
+          <div class="col-12">
+            <label class="form-label">项目号 <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" id="g-number">
+          </div>
+          <div class="col-12">
+            <label class="form-label">所属基金机构</label>
+            <select class="form-select" id="g-fund-id"></select>
+          </div>
+          <div class="col-12">
+            <label class="form-label">项目名称（可选）</label>
+            <input type="text" class="form-control" id="g-title">
+          </div>
+          <div class="col-12">
+            <label class="form-label">备注</label>
+            <input type="text" class="form-control" id="g-notes">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" onclick="saveGrant()">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 合并项目号 -->
+<div class="modal fade" id="mergeGrantModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">合并项目号</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted">将"<strong id="merge-grant-src-num"></strong>"的所有关联成果迁移到另一项目号，并删除源记录。</p>
+        <label class="form-label">合并目标（保留）</label>
+        <select class="form-select" id="merge-grant-target"></select>
+        <input type="hidden" id="merge-grant-src-id">
+        <div class="alert alert-warning small mt-3 mb-0">
+          <i class="bi bi-exclamation-triangle me-1"></i>此操作不可撤销。
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-danger" onclick="doMergeGrant()">确认合并</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 关联成果预览 -->
+<div class="modal fade" id="grantAchModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="grant-ach-title">关联成果</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="grant-ach-body">
+        <div class="text-center"><div class="spinner-border"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+const CAT_COLOR = {国家级: 'primary', 省级: 'success', 国际: 'info', 其他: 'secondary'};
+const TYPE_LABEL = {paper: '论文', patent: '专利', award: '奖项', other: '其他'};
+
+let allFunds  = [];   // Fund records with grant_count / achievement_count
+let allGrants = [];   // FundGrant records (flat, sorted by achievement_count desc)
+let currentTab = 'org';
+const _loadedFundIds = new Set();   // accordion rows whose grants have been fetched
+
+// ---------------------------------------------------------------------------
+// Tab switching
+// ---------------------------------------------------------------------------
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.getElementById('tab-org').classList.toggle('active', tab === 'org');
+  document.getElementById('tab-grant').classList.toggle('active', tab === 'grant');
+  document.getElementById('pane-org').style.display   = tab === 'org'   ? '' : 'none';
+  document.getElementById('pane-grant').style.display = tab === 'grant' ? '' : 'none';
+  if (tab === 'grant' && !allGrants.length) loadGrants();
+}
+
+// ---------------------------------------------------------------------------
+// Search / filter
+// ---------------------------------------------------------------------------
+
+function applyFilter() {
+  const q   = document.getElementById('fund-search').value.toLowerCase();
+  const cat = document.getElementById('cat-filter').value;
+  if (currentTab === 'org') {
+    renderFunds(allFunds.filter(f =>
+      (!cat || f.category === cat) &&
+      (!q || f.name.toLowerCase().includes(q) ||
+             (f.aliases || []).some(a => a.toLowerCase().includes(q)))
+    ));
+  } else {
+    renderGrants(allGrants.filter(g =>
+      (!cat || g.fund_category === cat) &&
+      (!q || g.number.toLowerCase().includes(q) ||
+             g.fund_name.toLowerCase().includes(q))
+    ));
+  }
+}
+
+document.getElementById('fund-search').addEventListener('input', applyFilter);
+document.getElementById('cat-filter').addEventListener('change', applyFilter);
+
+// ---------------------------------------------------------------------------
+// Data loaders
+// ---------------------------------------------------------------------------
+
+async function loadFunds() {
+  try {
+    const data = await apiCall('/api/fundings');
+    allFunds = data.items || [];
+    renderFunds(allFunds);
+  } catch(e) {
+    document.getElementById('funds-wrap').innerHTML =
+      `<div class="alert alert-danger">加载失败: ${e.message}</div>`;
+  }
+}
+
+async function loadGrants() {
+  try {
+    const data = await apiCall('/api/fundings/grants');
+    allGrants = data.items || [];
+    renderGrants(allGrants);
+  } catch(e) {
+    document.getElementById('grants-wrap').innerHTML =
+      `<div class="alert alert-danger">加载失败: ${e.message}</div>`;
+  }
+}
+
+async function refreshAll() {
+  _loadedFundIds.clear();
+  await loadFunds();
+  if (currentTab === 'grant') { allGrants = []; await loadGrants(); }
+}
+
+// ---------------------------------------------------------------------------
+// Render: Fund accordion
+// ---------------------------------------------------------------------------
+
+function renderFunds(funds) {
+  const wrap = document.getElementById('funds-wrap');
+  if (!funds.length) {
+    wrap.innerHTML =
+      '<div class="text-center text-muted py-5">暂无基金记录，点击「从成果同步」自动创建</div>';
+    return;
+  }
+
+  const acc = document.createElement('div');
+  acc.className = 'accordion shadow-sm';
+  acc.id = 'fundAccordion';
+
+  funds.forEach(f => {
+    const item    = document.createElement('div');
+    item.className = 'accordion-item';
+    const colId   = `fc-${f.id}`;
+
+    // Header button
+    const hdr = document.createElement('h2');
+    hdr.className = 'accordion-header';
+    const btn = document.createElement('button');
+    btn.className = 'accordion-button collapsed d-flex align-items-center gap-2 py-2';
+    btn.type = 'button';
+    btn.dataset.bsToggle  = 'collapse';
+    btn.dataset.bsTarget  = `#${colId}`;
+    btn.setAttribute('aria-expanded', 'false');
+    btn.addEventListener('click', () => loadFundGrants(f.id));
+
+    // Fund name
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'fw-semibold flex-grow-1 text-start';
+    nameSpan.textContent = f.name;
+    btn.appendChild(nameSpan);
+
+    // Badges area
+    const badges = document.createElement('span');
+    badges.className = 'd-flex align-items-center flex-wrap gap-1 me-3';
+    if (f.category) {
+      const cb = document.createElement('span');
+      cb.className = `badge bg-${CAT_COLOR[f.category] || 'secondary'} rounded-pill`;
+      cb.textContent = f.category;
+      badges.appendChild(cb);
+    }
+    (f.aliases || []).forEach(a => {
+      const ab = document.createElement('span');
+      ab.className = 'badge bg-light text-dark border small';
+      ab.textContent = a;
+      badges.appendChild(ab);
+    });
+    btn.appendChild(badges);
+
+    // Stats
+    const statGrant = document.createElement('span');
+    statGrant.className = 'badge bg-secondary rounded-pill me-1';
+    statGrant.title = '项目号数';
+    statGrant.textContent = `${f.grant_count} 个项目号`;
+    btn.appendChild(statGrant);
+
+    const statAch = document.createElement('span');
+    statAch.className = 'badge bg-primary rounded-pill me-3';
+    statAch.title = '关联成果数';
+    statAch.textContent = `${f.achievement_count} 成果`;
+    btn.appendChild(statAch);
+
+    hdr.appendChild(btn);
+    item.appendChild(hdr);
+
+    // Collapse body
+    const collapse = document.createElement('div');
+    collapse.id = colId;
+    collapse.className = 'accordion-collapse collapse';
+    collapse.dataset.bsParent = '#fundAccordion';
+
+    const body = document.createElement('div');
+    body.className = 'accordion-body p-0';
+
+    // Action bar inside body
+    const actionBar = document.createElement('div');
+    actionBar.className = 'd-flex justify-content-end gap-1 p-2 border-bottom bg-light';
+    [
+      {label: '<i class="bi bi-pencil me-1"></i>编辑机构',   cls: 'btn-outline-primary',  fn: () => showEditFundModal(f.id)},
+      {label: '<i class="bi bi-arrow-left-right me-1"></i>合并', cls: 'btn-outline-warning', fn: () => showMergeFundModal(f.id)},
+      {label: '<i class="bi bi-trash me-1"></i>删除机构',    cls: 'btn-outline-danger',   fn: () => deleteFund(f.id, f.name)},
+    ].forEach(({label, cls, fn}) => {
+      const b = document.createElement('button');
+      b.className = `btn btn-sm ${cls}`;
+      b.innerHTML = label;
+      b.addEventListener('click', fn);
+      actionBar.appendChild(b);
+    });
+    body.appendChild(actionBar);
+
+    // Grants container (lazy-loaded)
+    const grantsDiv = document.createElement('div');
+    grantsDiv.id = `grants-${f.id}`;
+    grantsDiv.className = 'p-2';
+    grantsDiv.innerHTML = '<div class="text-muted small text-center py-2">展开后加载项目号...</div>';
+    body.appendChild(grantsDiv);
+
+    collapse.appendChild(body);
+    item.appendChild(collapse);
+    acc.appendChild(item);
+  });
+
+  wrap.innerHTML = '';
+  wrap.appendChild(acc);
+}
+
+// Lazy-load grants for a fund (called on accordion button click)
+async function loadFundGrants(fundId) {
+  if (_loadedFundIds.has(fundId)) return;
+  _loadedFundIds.add(fundId);
+  const container = document.getElementById(`grants-${fundId}`);
+  container.innerHTML =
+    '<div class="text-center py-2"><div class="spinner-border spinner-border-sm"></div></div>';
+  try {
+    const data = await apiCall(`/api/fundings/${fundId}/grants`);
+    renderFundGrantsList(container, data.items || [], fundId);
+  } catch(e) {
+    container.innerHTML = `<div class="alert alert-danger small m-2">加载失败: ${e.message}</div>`;
+  }
+}
+
+function renderFundGrantsList(container, grants, fundId) {
+  if (!grants.length) {
+    container.innerHTML = '<div class="text-muted small p-3">暂无项目号</div>';
+    return;
+  }
+
+  const tbl = document.createElement('table');
+  tbl.className = 'table table-sm table-hover mb-0';
+
+  const thead = document.createElement('thead');
+  thead.className = 'table-light';
+  thead.innerHTML = '<tr><th>项目号</th><th>项目名称</th><th class="text-center">关联成果</th><th class="text-end">操作</th></tr>';
+  tbl.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  grants.forEach(g => {
+    const tr = document.createElement('tr');
+
+    // 项目号
+    const tdNum = document.createElement('td');
+    const code  = document.createElement('code');
+    code.textContent = g.number;
+    tdNum.appendChild(code);
+    tr.appendChild(tdNum);
+
+    // 项目名称
+    const tdTitle = document.createElement('td');
+    tdTitle.className = 'text-muted small';
+    tdTitle.textContent = g.title || '';
+    tr.appendChild(tdTitle);
+
+    // 关联成果
+    const tdCnt = document.createElement('td');
+    tdCnt.className = 'text-center';
+    if (g.achievement_count > 0) {
+      const a = document.createElement('a');
+      a.href = '#';
+      a.className = 'badge bg-primary rounded-pill text-decoration-none';
+      a.textContent = g.achievement_count;
+      a.addEventListener('click', e => { e.preventDefault(); showGrantAchievements(g.id, g.number); });
+      tdCnt.appendChild(a);
+    } else {
+      const sp = document.createElement('span');
+      sp.className = 'badge bg-secondary rounded-pill';
+      sp.textContent = '0';
+      tdCnt.appendChild(sp);
+    }
+    tr.appendChild(tdCnt);
+
+    // 操作
+    const tdAct = document.createElement('td');
+    tdAct.className = 'text-end';
+    const wrap = document.createElement('div');
+    wrap.className = 'd-flex gap-1 justify-content-end';
+    [
+      {icon: 'bi-pencil',         cls: 'btn-outline-primary', title: '编辑',  fn: () => showEditGrantModal(g)},
+      {icon: 'bi-arrow-left-right', cls: 'btn-outline-warning', title: '合并',  fn: () => showMergeGrantModal(g.id, g.number)},
+      {icon: 'bi-trash',          cls: 'btn-outline-danger',  title: '删除',  fn: () => deleteGrant(g.id, g.number, fundId)},
+    ].forEach(({icon, cls, title, fn}) => {
+      const b = document.createElement('button');
+      b.className = `btn btn-sm ${cls}`;
+      b.title = title;
+      b.innerHTML = `<i class="bi ${icon}"></i>`;
+      b.addEventListener('click', fn);
+      wrap.appendChild(b);
+    });
+    tdAct.appendChild(wrap);
+    tr.appendChild(tdAct);
+
+    tbody.appendChild(tr);
+  });
+  tbl.appendChild(tbody);
+  container.innerHTML = '';
+  container.appendChild(tbl);
+}
+
+// ---------------------------------------------------------------------------
+// Render: Grants flat table
+// ---------------------------------------------------------------------------
+
+function renderGrants(grants) {
+  const wrap = document.getElementById('grants-wrap');
+  if (!grants.length) {
+    wrap.innerHTML = '<div class="text-center text-muted py-5">暂无项目号记录</div>';
+    return;
+  }
+
+  const card = document.createElement('div');
+  card.className = 'card shadow-sm';
+
+  const tbl = document.createElement('table');
+  tbl.className = 'table table-hover mb-0';
+
+  const thead = document.createElement('thead');
+  thead.className = 'table-light';
+  thead.innerHTML = `<tr>
+    <th>项目号</th><th>基金机构</th><th>类别</th><th>项目名称</th>
+    <th class="text-center">关联成果</th><th class="text-end">操作</th>
+  </tr>`;
+  tbl.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  grants.forEach(g => {
+    const tr = document.createElement('tr');
+
+    const tdNum = document.createElement('td');
+    const code  = document.createElement('code');
+    code.textContent = g.number;
+    tdNum.appendChild(code);
+    tr.appendChild(tdNum);
+
+    const tdFund = document.createElement('td');
+    tdFund.textContent = g.fund_name;
+    tr.appendChild(tdFund);
+
+    const tdCat = document.createElement('td');
+    if (g.fund_category) {
+      const badge = document.createElement('span');
+      badge.className = `badge bg-${CAT_COLOR[g.fund_category] || 'secondary'} rounded-pill`;
+      badge.textContent = g.fund_category;
+      tdCat.appendChild(badge);
+    } else {
+      tdCat.innerHTML = '<span class="text-muted">—</span>';
+    }
+    tr.appendChild(tdCat);
+
+    const tdTitle = document.createElement('td');
+    tdTitle.className = 'text-muted small';
+    tdTitle.textContent = g.title || '';
+    tr.appendChild(tdTitle);
+
+    const tdCnt = document.createElement('td');
+    tdCnt.className = 'text-center';
+    if (g.achievement_count > 0) {
+      const a = document.createElement('a');
+      a.href = '#';
+      a.className = 'badge bg-primary rounded-pill text-decoration-none';
+      a.textContent = g.achievement_count;
+      a.addEventListener('click', e => { e.preventDefault(); showGrantAchievements(g.id, g.number); });
+      tdCnt.appendChild(a);
+    } else {
+      const sp = document.createElement('span');
+      sp.className = 'badge bg-secondary rounded-pill';
+      sp.textContent = '0';
+      tdCnt.appendChild(sp);
+    }
+    tr.appendChild(tdCnt);
+
+    const tdAct = document.createElement('td');
+    tdAct.className = 'text-end';
+    const actWrap = document.createElement('div');
+    actWrap.className = 'd-flex gap-1 justify-content-end';
+    [
+      {icon: 'bi-pencil',          cls: 'btn-outline-primary', title: '编辑', fn: () => showEditGrantModal(g)},
+      {icon: 'bi-arrow-left-right', cls: 'btn-outline-warning', title: '合并', fn: () => showMergeGrantModal(g.id, g.number)},
+      {icon: 'bi-trash',           cls: 'btn-outline-danger',  title: '删除', fn: () => deleteGrant(g.id, g.number, null)},
+    ].forEach(({icon, cls, title, fn}) => {
+      const b = document.createElement('button');
+      b.className = `btn btn-sm ${cls}`;
+      b.title = title;
+      b.innerHTML = `<i class="bi ${icon}"></i>`;
+      b.addEventListener('click', fn);
+      actWrap.appendChild(b);
+    });
+    tdAct.appendChild(actWrap);
+    tr.appendChild(tdAct);
+
+    tbody.appendChild(tr);
+  });
+  tbl.appendChild(tbody);
+  card.appendChild(tbl);
+  wrap.innerHTML = '';
+  wrap.appendChild(card);
+}
+
+// ---------------------------------------------------------------------------
+// Fund CRUD
+// ---------------------------------------------------------------------------
+
+function showAddFundModal() {
+  document.getElementById('f-id').value = '';
+  document.getElementById('f-name').value = '';
+  document.getElementById('f-category').value = '';
+  document.getElementById('f-aliases').value = '';
+  document.getElementById('f-notes').value = '';
+  document.getElementById('fund-modal-title').textContent = '新增基金机构';
+  new bootstrap.Modal(document.getElementById('fundModal')).show();
+}
+
+function showEditFundModal(fundId) {
+  const f = allFunds.find(x => x.id === fundId);
+  if (!f) return;
+  document.getElementById('f-id').value = f.id;
+  document.getElementById('f-name').value = f.name;
+  document.getElementById('f-category').value = f.category || '';
+  document.getElementById('f-aliases').value = (f.aliases || []).join('\n');
+  document.getElementById('f-notes').value = f.notes || '';
+  document.getElementById('fund-modal-title').textContent = '编辑基金机构';
+  new bootstrap.Modal(document.getElementById('fundModal')).show();
+}
+
+async function saveFund() {
+  const id   = document.getElementById('f-id').value;
+  const name = document.getElementById('f-name').value.trim();
+  if (!name) { showToast('名称不能为空', 'danger'); return; }
+  const aliases = document.getElementById('f-aliases').value
+    .split('\n').map(s => s.trim()).filter(Boolean);
+  const payload = {
+    name,
+    category: document.getElementById('f-category').value || null,
+    aliases,
+    notes: document.getElementById('f-notes').value.trim() || null,
+  };
+  try {
+    if (id) {
+      await apiCall('/api/fundings/' + id, 'PUT', payload);
+      showToast('保存成功');
+    } else {
+      await apiCall('/api/fundings', 'POST', payload);
+      showToast('已创建');
+    }
+    bootstrap.Modal.getInstance(document.getElementById('fundModal')).hide();
+    await refreshAll();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+async function deleteFund(id, name) {
+  if (!confirm(`确认删除基金机构「${name}」？此操作同时删除该机构下所有项目号记录。`)) return;
+  try {
+    await apiCall('/api/fundings/' + id, 'DELETE');
+    showToast('已删除');
+    await refreshAll();
+  } catch(e) {
+    showToast('删除失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fund merge
+// ---------------------------------------------------------------------------
+
+function showMergeFundModal(fundId) {
+  const f = allFunds.find(x => x.id === fundId);
+  if (!f) return;
+  document.getElementById('merge-fund-src-id').value = f.id;
+  document.getElementById('merge-fund-src-name').textContent = f.name;
+  const sel = document.getElementById('merge-fund-target');
+  sel.innerHTML = '';
+  allFunds.filter(x => x.id !== f.id).forEach(x => {
+    const opt = document.createElement('option');
+    opt.value = x.id;
+    opt.textContent = x.name + (x.category ? ` [${x.category}]` : '');
+    sel.appendChild(opt);
+  });
+  new bootstrap.Modal(document.getElementById('mergeFundModal')).show();
+}
+
+async function doMergeFund() {
+  const sourceId = parseInt(document.getElementById('merge-fund-src-id').value);
+  const targetId = parseInt(document.getElementById('merge-fund-target').value);
+  if (!sourceId || !targetId) return;
+  try {
+    const r = await apiCall('/api/fundings/merge', 'POST', {source_id: sourceId, target_id: targetId});
+    bootstrap.Modal.getInstance(document.getElementById('mergeFundModal')).hide();
+    showToast(`合并完成，更新了 ${r.updated_achievements} 条成果记录`);
+    await refreshAll();
+  } catch(e) {
+    showToast('合并失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Grant CRUD
+// ---------------------------------------------------------------------------
+
+function _populateFundSelect(selId, selectedFundId) {
+  const sel = document.getElementById(selId);
+  sel.innerHTML = '';
+  allFunds.forEach(f => {
+    const opt = document.createElement('option');
+    opt.value = f.id;
+    opt.textContent = f.name;
+    opt.selected = f.id === selectedFundId;
+    sel.appendChild(opt);
+  });
+}
+
+function showEditGrantModal(g) {
+  document.getElementById('g-id').value = g.id;
+  document.getElementById('g-number').value = g.number;
+  document.getElementById('g-title').value = g.title || '';
+  document.getElementById('g-notes').value = g.notes || '';
+  _populateFundSelect('g-fund-id', g.fund_id);
+  new bootstrap.Modal(document.getElementById('grantModal')).show();
+}
+
+async function saveGrant() {
+  const id     = document.getElementById('g-id').value;
+  const number = document.getElementById('g-number').value.trim();
+  if (!id || !number) { showToast('项目号不能为空', 'danger'); return; }
+  const payload = {
+    number,
+    fund_id: parseInt(document.getElementById('g-fund-id').value),
+    title: document.getElementById('g-title').value.trim() || null,
+    notes: document.getElementById('g-notes').value.trim() || null,
+  };
+  try {
+    await apiCall('/api/fundings/grants/' + id, 'PUT', payload);
+    showToast('保存成功');
+    bootstrap.Modal.getInstance(document.getElementById('grantModal')).hide();
+    await refreshAll();
+  } catch(e) {
+    showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+async function deleteGrant(id, number, fundId) {
+  if (!confirm(`确认删除项目号「${number}」？此操作会移除该项目号与所有成果的关联。`)) return;
+  try {
+    await apiCall('/api/fundings/grants/' + id, 'DELETE');
+    showToast('已删除');
+    await refreshAll();
+  } catch(e) {
+    showToast('删除失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Grant merge
+// ---------------------------------------------------------------------------
+
+async function showMergeGrantModal(grantId, grantNumber) {
+  document.getElementById('merge-grant-src-id').value = grantId;
+  document.getElementById('merge-grant-src-num').textContent = grantNumber;
+
+  // Ensure allGrants is loaded (may not be if we're in org tab)
+  if (!allGrants.length) {
+    try {
+      const data = await apiCall('/api/fundings/grants');
+      allGrants = data.items || [];
+    } catch(e) {
+      showToast('加载项目号列表失败: ' + e.message, 'danger');
+      return;
+    }
+  }
+
+  const sel = document.getElementById('merge-grant-target');
+  sel.innerHTML = '';
+  allGrants.filter(g => g.id !== grantId).forEach(g => {
+    const opt = document.createElement('option');
+    opt.value = g.id;
+    opt.textContent = `${g.number}（${g.fund_name}）`;
+    sel.appendChild(opt);
+  });
+  new bootstrap.Modal(document.getElementById('mergeGrantModal')).show();
+}
+
+async function doMergeGrant() {
+  const sourceId = parseInt(document.getElementById('merge-grant-src-id').value);
+  const targetId = parseInt(document.getElementById('merge-grant-target').value);
+  if (!sourceId || !targetId) return;
+  try {
+    const r = await apiCall('/api/fundings/grants/merge', 'POST', {source_id: sourceId, target_id: targetId});
+    bootstrap.Modal.getInstance(document.getElementById('mergeGrantModal')).hide();
+    showToast(`合并完成，迁移了 ${r.merged_count} 条成果关联`);
+    await refreshAll();
+  } catch(e) {
+    showToast('合并失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Grant → Achievements preview
+// ---------------------------------------------------------------------------
+
+async function showGrantAchievements(grantId, grantNumber) {
+  document.getElementById('grant-ach-title').textContent = `项目号 ${grantNumber} — 关联成果`;
+  document.getElementById('grant-ach-body').innerHTML =
+    '<div class="text-center"><div class="spinner-border"></div></div>';
+  new bootstrap.Modal(document.getElementById('grantAchModal')).show();
+  try {
+    const data  = await apiCall(`/api/fundings/grants/${grantId}/achievements`);
+    const items = data.items || [];
+    if (!items.length) {
+      document.getElementById('grant-ach-body').innerHTML =
+        '<div class="text-muted text-center py-3">暂无关联成果</div>';
+      return;
+    }
+    const ul = document.createElement('ul');
+    ul.className = 'list-group list-group-flush';
+    items.forEach(item => {
+      const li = document.createElement('li');
+      li.className = 'list-group-item d-flex align-items-center gap-2 py-2';
+
+      const badge = document.createElement('span');
+      badge.className = 'badge bg-secondary flex-shrink-0';
+      badge.textContent = TYPE_LABEL[item.type] || item.type;
+      li.appendChild(badge);
+
+      const a = document.createElement('a');
+      a.href = `/achievements/${item.id}`;
+      a.target = '_blank';
+      a.className = 'flex-grow-1 text-decoration-none';
+      a.textContent = item.title;
+      li.appendChild(a);
+
+      const yr = document.createElement('span');
+      yr.className = 'text-muted small flex-shrink-0';
+      yr.textContent = item.year || '';
+      li.appendChild(yr);
+
+      ul.appendChild(li);
+    });
+    document.getElementById('grant-ach-body').innerHTML = '';
+    document.getElementById('grant-ach-body').appendChild(ul);
+  } catch(e) {
+    document.getElementById('grant-ach-body').innerHTML =
+      `<div class="alert alert-danger">加载失败: ${e.message}</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sync / Normalize
+// ---------------------------------------------------------------------------
+
+async function syncFunds(btn) {
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>同步中...';
+  try {
+    const r = await apiCall('/api/fundings/sync', 'POST');
+    showToast(`同步完成：+${r.new_funds} 机构 / +${r.new_grants} 项目号 / +${r.new_links} 关联`);
+    await refreshAll();
+  } catch(e) {
+    showToast('同步失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>从成果同步';
+  }
+}
+
+async function normalizeFunds(btn) {
+  if (!confirm('将扫描所有成果记录，按别名映射统一基金名称。继续？')) return;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>规范化中...';
+  try {
+    const r = await apiCall('/api/fundings/normalize', 'POST');
+    showToast(`规范化完成，更新了 ${r.updated} 条成果记录`);
+    await refreshAll();
+  } catch(e) {
+    showToast('规范化失败: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-magic me-1"></i>规范化全部成果';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+loadFunds();
+</script>
+{% endblock %}
