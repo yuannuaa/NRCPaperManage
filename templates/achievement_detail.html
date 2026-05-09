@@ -11,7 +11,10 @@
     <button class="btn btn-outline-secondary btn-sm me-2" onclick="aiParseItem()" id="ai-parse-btn" style="display:none">
       <i class="bi bi-cpu me-1"></i>AI重新解析
     </button>
-    <button class="btn btn-outline-success btn-sm me-2" onclick="enrichItem()">
+    <button class="btn btn-outline-warning btn-sm me-2" onclick="openAiTextParse()">
+      <i class="bi bi-pencil-square me-1"></i>AI素材录入
+    </button>
+    <button class="btn btn-outline-success btn-sm me-2" onclick="enrichItemPreview()">
       <i class="bi bi-cloud-check me-1"></i>API校验补全
     </button>
     <button class="btn btn-outline-primary btn-sm me-2" onclick="editMode()">
@@ -229,6 +232,61 @@
   </div>
 </div>
 
+<!-- AI text input modal -->
+<div class="modal fade" id="aiTextModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-pencil-square me-2"></i>AI素材录入</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div id="ai-text-input-section">
+          <p class="text-muted small mb-2">
+            将从图片型PDF中手动摘录的文字粘贴到下方，AI将自动识别并提取各元数据字段。
+            <br>适用场景：早期扫描件专利、无电子版证书等无法自动提取文字的情况。
+          </p>
+          <textarea class="form-control font-monospace" id="ai-source-text" rows="14"
+            placeholder="粘贴手动摘录的文字内容...&#10;&#10;例如专利证书中的：发明名称、专利号、授权日期、发明人、申请人等信息。"></textarea>
+          <div class="form-text mt-1">字数：<span id="ai-text-charcount">0</span></div>
+        </div>
+        <div id="ai-text-parse-result" style="display:none"></div>
+      </div>
+      <div class="modal-footer gap-2">
+        <button class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button class="btn btn-outline-secondary" id="ai-text-back-btn" onclick="aiTextBack()" style="display:none">
+          <i class="bi bi-arrow-left me-1"></i>返回修改
+        </button>
+        <button class="btn btn-primary" id="ai-text-parse-btn" onclick="aiParseTextInput()">
+          <i class="bi bi-cpu me-1"></i>AI解析
+        </button>
+        <button class="btn btn-success" id="ai-text-apply-btn" onclick="applyAiTextSelected()" style="display:none">
+          应用选中字段
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- API enrich preview modal -->
+<div class="modal fade" id="apiEnrichModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-cloud-check me-2"></i>API校验结果</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="api-enrich-body">
+        <div class="text-center py-3"><div class="spinner-border"></div><div class="mt-2 text-muted small">查询中，请稍候...</div></div>
+      </div>
+      <div class="modal-footer" id="api-enrich-footer" style="display:none">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">关闭</button>
+        <button type="button" class="btn btn-success" onclick="applyEnrichSelected()">应用选中字段</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- External search results modal -->
 <div class="modal fade" id="searchModal" tabindex="-1">
   <div class="modal-dialog modal-lg">
@@ -344,6 +402,7 @@ async function aiParseItem() {
 function _renderAiResults(meta, container) {
   const d = currentData;
   const FIELD_LABELS = {
+    type: '成果类型',
     title: '标题', year: '年份', journal: '期刊/会议', doi: 'DOI',
     abstract: '摘要', keywords: '关键词',
     authors: '作者', corresponding_author: '通讯作者',
@@ -369,9 +428,15 @@ function _renderAiResults(meta, container) {
   Object.entries(FIELD_LABELS).forEach(([key, label]) => {
     const aiVal = meta[key];
     if (aiVal === null || aiVal === undefined || (Array.isArray(aiVal) && !aiVal.length)) return;
+    if (typeof aiVal === 'string' && !aiVal.trim()) return;
 
     const currentVal = d[key];
     const row = document.createElement('tr');
+
+    // Highlight type-change rows
+    if (key === 'type' && aiVal !== currentVal) {
+      row.classList.add('table-warning');
+    }
 
     // Checkbox
     const tdChk = document.createElement('td');
@@ -379,7 +444,7 @@ function _renderAiResults(meta, container) {
     chk.type = 'checkbox';
     chk.className = 'form-check-input ai-field-chk';
     chk.dataset.key = key;
-    chk.checked = true;  // default: all selected
+    chk.checked = true;
     tdChk.appendChild(chk);
     row.appendChild(tdChk);
 
@@ -387,6 +452,7 @@ function _renderAiResults(meta, container) {
     const tdLbl = document.createElement('td');
     tdLbl.className = 'fw-semibold small';
     tdLbl.textContent = label;
+    if (key === 'type') tdLbl.innerHTML += ' <i class="bi bi-arrow-left-right text-warning" title="类型变更"></i>';
     row.appendChild(tdLbl);
 
     // Current value
@@ -397,7 +463,7 @@ function _renderAiResults(meta, container) {
 
     // AI value
     const tdAi = document.createElement('td');
-    tdAi.className = 'small';
+    tdAi.className = 'small' + (key === 'type' && aiVal !== currentVal ? ' fw-bold text-warning' : '');
     const aiStr = _formatMetaVal(aiVal);
     if (aiStr.length > 120) {
       const span = document.createElement('span');
@@ -418,11 +484,13 @@ function _renderAiResults(meta, container) {
 
 function _formatMetaVal(v) {
   if (v === null || v === undefined) return '';
+  if (typeof v === 'string' && TYPE_LABELS[v]) return TYPE_LABELS[v];  // 'paper'→'论文' etc.
   if (Array.isArray(v)) {
     if (!v.length) return '';
     if (typeof v[0] === 'string') return v.join(' / ');
     if (typeof v[0] === 'object') {
-      // funding list
+      // Author objects {id, name, ...} vs funding objects {funder, award_numbers}
+      if ('name' in v[0]) return v.map(a => a.name).join(' / ');
       return v.map(f => f.funder + (f.award_numbers?.length ? '(' + f.award_numbers.join(',') + ')' : '')).join('; ');
     }
     return JSON.stringify(v);
@@ -654,10 +722,13 @@ function renderDetail(d) {
     pdfLink.appendChild(document.createTextNode('下载PDF'));
     actBody.appendChild(pdfLink);
   }
+  const aiTextBtn = el('button', {cls: 'btn btn-outline-warning btn-sm', html: '<i class="bi bi-pencil-square me-1"></i>AI素材录入'});
+  aiTextBtn.onclick = openAiTextParse;
   const enrichBtn = el('button', {cls: 'btn btn-outline-success btn-sm', html: '<i class="bi bi-cloud-check me-1"></i>API校验补全'});
-  enrichBtn.onclick = enrichItem;
+  enrichBtn.onclick = enrichItemPreview;
   const searchBtn = el('button', {cls: 'btn btn-outline-info btn-sm', html: '<i class="bi bi-search me-1"></i>搜索外部匹配'});
   searchBtn.onclick = searchExternal;
+  actBody.appendChild(aiTextBtn);
   actBody.appendChild(enrichBtn);
   actBody.appendChild(searchBtn);
   actCard.appendChild(actHeader);
@@ -869,6 +940,7 @@ function editMode() {
 
 async function saveEdit() {
   const payload = {
+    type: document.getElementById('edit-type').value,
     title: document.getElementById('edit-title').value,
     year: parseInt(document.getElementById('edit-year').value) || null,
     doi: document.getElementById('edit-doi').value || null,
@@ -906,21 +978,146 @@ async function saveEdit() {
 }
 
 // ---------------------------------------------------------------------------
-// API actions
+// API enrich preview (fetch → compare → user selects → apply)
 // ---------------------------------------------------------------------------
 
-async function enrichItem() {
-  showToast('正在从API获取数据...', 'info');
+let _enrichMeta = null;
+
+async function enrichItemPreview() {
+  _enrichMeta = null;
+  const body = document.getElementById('api-enrich-body');
+  const footer = document.getElementById('api-enrich-footer');
+  body.innerHTML = '<div class="text-center py-3"><div class="spinner-border"></div><div class="mt-2 text-muted small">正在查询外部 API...</div></div>';
+  footer.style.display = 'none';
+  new bootstrap.Modal(document.getElementById('apiEnrichModal')).show();
+
   try {
-    const r = await apiCall('/api/achievements/' + achievementId + '/enrich', 'POST');
-    if (r.ok) {
-      showToast('校验完成，数据已更新');
-      loadDetail();
-    } else {
-      showToast(r.message || '未找到匹配数据', 'warning');
+    const r = await apiCall('/api/achievements/' + achievementId + '/enrich-preview');
+    body.innerHTML = '';
+    if (!r.ok) {
+      body.appendChild(el('div', {cls: 'alert alert-warning', text: r.message || '未找到匹配数据'}));
+      return;
     }
+    _enrichMeta = r.data;
+    _renderApiEnrichResults(r.data, r.source, body);
+    footer.style.display = '';
   } catch(e) {
-    showToast('校验失败: ' + e.message, 'danger');
+    body.innerHTML = '';
+    body.appendChild(el('div', {cls: 'alert alert-danger', text: '请求失败: ' + e.message}));
+  }
+}
+
+const _ENRICH_FIELD_LABELS = {
+  title: '标题', year: '年份', pub_date: '发表日期',
+  journal: '期刊/会议', volume: '卷号', issue: '期号', pages: '页码',
+  publisher: '出版社', abstract: '摘要', url: '链接', doi: 'DOI',
+  authors: '作者', corresponding_author: '通讯作者', funding: '基金资助',
+};
+
+function _renderApiEnrichResults(data, source, container) {
+  const d = currentData;
+
+  const info = el('p', {cls: 'text-muted small mb-3',
+    text: '来源：' + (source || '-') + '。勾选要应用的字段，点击「应用选中字段」覆盖当前记录。'});
+  container.appendChild(info);
+
+  const table = document.createElement('table');
+  table.className = 'table table-sm table-hover align-middle';
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th style="width:2rem"></th><th style="width:6rem">字段</th><th>当前值</th><th>API获取值</th></tr>';
+  table.appendChild(thead);
+  const tbody = document.createElement('tbody');
+
+  Object.entries(_ENRICH_FIELD_LABELS).forEach(([key, label]) => {
+    const apiVal = data[key];
+    if (apiVal === null || apiVal === undefined || (Array.isArray(apiVal) && !apiVal.length)) return;
+    if (typeof apiVal === 'string' && !apiVal.trim()) return;
+
+    const currentVal = d[key];
+    const currentStr = _formatMetaVal(currentVal);
+    const apiStr = _formatMetaVal(typeof apiVal === 'string' ? apiVal : apiVal);
+
+    const row = document.createElement('tr');
+
+    // Checkbox — default checked only when value differs or current is empty
+    const tdChk = document.createElement('td');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.className = 'form-check-input enrich-field-chk';
+    chk.dataset.key = key;
+    chk.checked = !currentStr || currentStr !== apiStr;
+    tdChk.appendChild(chk);
+    row.appendChild(tdChk);
+
+    // Label
+    const tdLbl = document.createElement('td');
+    tdLbl.className = 'fw-semibold small';
+    tdLbl.textContent = label;
+    row.appendChild(tdLbl);
+
+    // Current value
+    const tdCur = document.createElement('td');
+    tdCur.className = 'text-muted small';
+    tdCur.textContent = currentStr || '—';
+    row.appendChild(tdCur);
+
+    // API value — highlight diff
+    const tdApi = document.createElement('td');
+    tdApi.className = 'small' + (!currentStr ? ' text-success fw-semibold' : (currentStr !== apiStr ? ' text-primary' : ''));
+    if (apiStr.length > 150) {
+      const span = document.createElement('span');
+      span.textContent = apiStr.substring(0, 150) + '…';
+      span.title = apiStr;
+      tdApi.appendChild(span);
+    } else {
+      tdApi.textContent = apiStr;
+    }
+    row.appendChild(tdApi);
+
+    tbody.appendChild(row);
+  });
+
+  if (!tbody.children.length) {
+    container.appendChild(el('p', {cls: 'text-muted text-center py-3', text: 'API未返回可用字段'}));
+    return;
+  }
+
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+async function applyEnrichSelected() {
+  if (!_enrichMeta) return;
+  const selected = [...document.querySelectorAll('.enrich-field-chk:checked')].map(c => c.dataset.key);
+  if (!selected.length) { showToast('请至少选择一个字段', 'warning'); return; }
+
+  const payload = {};
+  selected.forEach(key => {
+    if (key === 'authors' || key === 'corresponding_author') return;  // handled separately
+    payload[key] = _enrichMeta[key];
+  });
+
+  try {
+    if (Object.keys(payload).length) {
+      await apiCall('/api/achievements/' + achievementId, 'PUT', payload);
+    }
+
+    if (selected.includes('authors') && _enrichMeta.authors?.length) {
+      await fetch('/api/achievements/' + achievementId + '/ai-apply-authors', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          authors: _enrichMeta.authors,
+          corresponding: _enrichMeta.corresponding_author || null,
+        }),
+      });
+    }
+
+    bootstrap.Modal.getInstance(document.getElementById('apiEnrichModal')).hide();
+    showToast('已应用 ' + selected.length + ' 个字段');
+    loadDetail();
+  } catch(e) {
+    showToast('应用失败: ' + e.message, 'danger');
   }
 }
 
@@ -1107,6 +1304,144 @@ async function saveFunding() {
     loadDetail();
   } catch(e) {
     showToast('保存失败: ' + e.message, 'danger');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI素材录入 — paste raw text → AI parse → review & apply
+// ---------------------------------------------------------------------------
+
+/**
+ * Heuristic: score the extracted metadata to guess whether the document is a
+ * patent or a paper.  Returns 'patent' | 'paper' | null (uncertain).
+ */
+function _detectDocType(meta) {
+  const patentScore =
+    (meta.patent_number   ? 3 : 0) +
+    (meta.publication_number ? 1 : 0) +
+    (meta.grant_date      ? 2 : 0) +
+    (meta.filing_date     ? 1 : 0) +
+    (meta.certificate_number ? 2 : 0) +
+    (meta.assignee        ? 1 : 0) +
+    ((meta.inventors && meta.inventors.length) ? 3 : 0);
+
+  const paperScore =
+    (meta.doi    ? 3 : 0) +
+    (meta.journal ? 3 : 0) +
+    (meta.volume  ? 1 : 0) +
+    (meta.issue   ? 1 : 0) +
+    (meta.pages   ? 1 : 0) +
+    (meta.abstract ? 1 : 0);
+
+  if (patentScore >= 3 && patentScore > paperScore) return 'patent';
+  if (paperScore >= 3 && paperScore > patentScore) return 'paper';
+  return null;
+}
+
+let _aiTextMeta = null;
+
+function openAiTextParse() {
+  _aiTextMeta = null;
+  // Reset to input state
+  document.getElementById('ai-text-input-section').style.display = '';
+  document.getElementById('ai-text-parse-result').style.display = 'none';
+  document.getElementById('ai-text-parse-btn').style.display = '';
+  document.getElementById('ai-text-back-btn').style.display = 'none';
+  document.getElementById('ai-text-apply-btn').style.display = 'none';
+  document.getElementById('ai-source-text').value = '';
+  document.getElementById('ai-text-charcount').textContent = '0';
+  new bootstrap.Modal(document.getElementById('aiTextModal')).show();
+}
+
+// Live character count
+document.getElementById('ai-source-text').addEventListener('input', function() {
+  document.getElementById('ai-text-charcount').textContent = this.value.length;
+});
+
+async function aiParseTextInput() {
+  const text = document.getElementById('ai-source-text').value.trim();
+  if (!text) { showToast('请先粘贴文字内容', 'warning'); return; }
+
+  const parseBtn = document.getElementById('ai-text-parse-btn');
+  const resultDiv = document.getElementById('ai-text-parse-result');
+  const inputSec = document.getElementById('ai-text-input-section');
+
+  parseBtn.disabled = true;
+  parseBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>解析中...';
+
+  try {
+    const r = await apiCall('/api/achievements/' + achievementId + '/ai-parse-text', 'POST', {text});
+    parseBtn.disabled = false;
+    parseBtn.innerHTML = '<i class="bi bi-cpu me-1"></i>AI解析';
+
+    if (!r.ok) {
+      showToast(r.message || 'AI解析失败', 'danger');
+      return;
+    }
+    _aiTextMeta = r.meta;
+
+    // Inject detected type if it differs from current (so _renderAiResults shows it as a field)
+    const detectedType = _detectDocType(r.meta);
+    if (detectedType && detectedType !== currentData.type) {
+      _aiTextMeta = Object.assign({}, r.meta, {type: detectedType});
+    }
+
+    // Switch to results view
+    inputSec.style.display = 'none';
+    resultDiv.style.display = '';
+    resultDiv.innerHTML = '';
+    _renderAiResults(_aiTextMeta, resultDiv);
+
+    parseBtn.style.display = 'none';
+    document.getElementById('ai-text-back-btn').style.display = '';
+    document.getElementById('ai-text-apply-btn').style.display = '';
+  } catch(e) {
+    parseBtn.disabled = false;
+    parseBtn.innerHTML = '<i class="bi bi-cpu me-1"></i>AI解析';
+    showToast('请求失败: ' + e.message, 'danger');
+  }
+}
+
+function aiTextBack() {
+  _aiTextMeta = null;
+  document.getElementById('ai-text-input-section').style.display = '';
+  document.getElementById('ai-text-parse-result').style.display = 'none';
+  document.getElementById('ai-text-parse-btn').style.display = '';
+  document.getElementById('ai-text-back-btn').style.display = 'none';
+  document.getElementById('ai-text-apply-btn').style.display = 'none';
+}
+
+async function applyAiTextSelected() {
+  if (!_aiTextMeta) return;
+  const selected = [...document.querySelectorAll('#ai-text-parse-result .ai-field-chk:checked')]
+    .map(c => c.dataset.key);
+  if (!selected.length) { showToast('请至少选择一个字段', 'warning'); return; }
+
+  const payload = {};
+  selected.forEach(key => {
+    if (key === 'authors') return;
+    payload[key] = _aiTextMeta[key];
+  });
+
+  try {
+    if (Object.keys(payload).length) {
+      await apiCall('/api/achievements/' + achievementId, 'PUT', payload);
+    }
+    if (selected.includes('authors') && _aiTextMeta.authors?.length) {
+      await fetch('/api/achievements/' + achievementId + '/ai-apply-authors', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          authors: _aiTextMeta.authors,
+          corresponding: _aiTextMeta.corresponding_author || null,
+        }),
+      });
+    }
+    bootstrap.Modal.getInstance(document.getElementById('aiTextModal')).hide();
+    showToast('已应用 ' + selected.length + ' 个字段');
+    loadDetail();
+  } catch(e) {
+    showToast('应用失败: ' + e.message, 'danger');
   }
 }
 

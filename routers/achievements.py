@@ -1,16 +1,17 @@
 """
 CRUD routes for achievements (papers, patents, awards).
 """
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request, BackgroundTasks
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, FileResponse, StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, func, delete, cast
 from sqlalchemy.types import String as SAString
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
-from typing import Optional, Callable
+from typing import Optional, Callable, Any
 import asyncio
 import hashlib
+import io
 import time
 import difflib
 import shutil
@@ -19,11 +20,12 @@ import re
 import uuid
 import json
 import logging
+import zipfile
 from pathlib import Path
 
 from database import get_db, Achievement, Author, achievement_author, AchievementType, Journal, Fund, FundGrant, achievement_grant
 from parsers.pdf_parser import extract_pdf_metadata
-from parsers.ai_parser import extract_metadata_with_ai
+from parsers.ai_parser import extract_metadata_with_ai, extract_metadata_from_text
 from parsers.name_utils import pinyin_name_match as _pinyin_name_match
 from parsers.api_clients import (
     crossref_lookup_doi, crossref_search_title,
@@ -49,6 +51,11 @@ _upload_tasks: dict[str, dict] = {}
 
 # Limit concurrent AI PDF parsings to avoid memory/API overload
 _AI_SEMAPHORE = asyncio.Semaphore(2)
+
+# upload_id -> asyncio.Event (set when user resolves duplicate modal)
+_dup_events: dict[str, asyncio.Event] = {}
+# upload_id -> user choice: "skip" | "force_new"
+_dup_choices: dict[str, str] = {}
 
 
 def _task_put(task_id: str, filename: str) -> None:
@@ -89,12 +96,34 @@ def _title_similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a.lower().strip(), b.lower().strip()).ratio()
 
 
-async def _progress_emit(upload_id: Optional[str], msg: str) -> None:
+async def _progress_emit(upload_id: Optional[str], msg: Any) -> None:
     if not upload_id:
         return
     q = _upload_progress.get(upload_id)
     if q:
         await q.put(msg)
+
+
+async def _ask_user_dup(upload_id: str, dup_data: dict) -> str:
+    """Send __dup__ via SSE and block until the frontend resolves it (max 10 min).
+    Sends __ping__ every 60 s to keep the SSE connection alive during modal wait."""
+    event = asyncio.Event()
+    _dup_events[upload_id] = event
+    _dup_choices[upload_id] = "skip"  # default on timeout
+    await _progress_emit(upload_id, {"__dup__": dup_data})
+    deadline = asyncio.get_event_loop().time() + 600
+    while asyncio.get_event_loop().time() < deadline:
+        remaining = deadline - asyncio.get_event_loop().time()
+        try:
+            await asyncio.wait_for(asyncio.shield(event.wait()), timeout=min(60, remaining))
+            break
+        except asyncio.TimeoutError:
+            if event.is_set():
+                break
+            await _progress_emit(upload_id, "__ping__")
+    choice = _dup_choices.pop(upload_id, "skip")
+    _dup_events.pop(upload_id, None)
+    return choice
 
 
 @router.get("/api/upload-progress/{upload_id}")
@@ -137,6 +166,17 @@ async def list_upload_tasks():
     return {"tasks": tasks, "active": active}
 
 
+@router.post("/api/achievements/resolve-dup/{upload_id}")
+async def resolve_dup(upload_id: str, choice: str = Form(...)):
+    """Frontend calls this after the user resolves a duplicate modal mid-upload."""
+    event = _dup_events.get(upload_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="任务不存在或已完成")
+    _dup_choices[upload_id] = choice
+    event.set()
+    return {"ok": True}
+
+
 def _safe_filename(filename: str) -> str:
     """Sanitize filename: strip path components, replace unsafe chars, limit length."""
     # Remove any directory components
@@ -159,11 +199,13 @@ async def list_achievements(
     q: Optional[str] = None,
     type: Optional[str] = None,
     year: Optional[int] = None,
+    year_from: Optional[int] = None,   # 年份范围起始（含）
+    year_to: Optional[int] = None,     # 年份范围结束（含）
     author_id: Optional[int] = None,
     author_q: Optional[str] = None,    # 按作者姓名/别名搜索（中英文均可）
     funding_q: Optional[str] = None,   # 专门按基金名/编号搜索
     verified: Optional[int] = None,
-    limit: int = 50,
+    limit: int = 50,                   # 0 = 不限（返回全部）
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
 ):
@@ -186,6 +228,10 @@ async def list_achievements(
         stmt = stmt.where(Achievement.type == type)
     if year:
         stmt = stmt.where(Achievement.year == year)
+    if year_from:
+        stmt = stmt.where(Achievement.year >= year_from)
+    if year_to:
+        stmt = stmt.where(Achievement.year <= year_to)
     if verified is not None:
         stmt = stmt.where(Achievement.verified == verified)
     if author_id:
@@ -229,7 +275,10 @@ async def list_achievements(
         cast(Achievement.year, SAString),
     )
     stmt = stmt.order_by(_sort_key.desc(), Achievement.id.desc())
-    stmt = stmt.limit(limit).offset(offset)
+    if limit > 0:
+        stmt = stmt.limit(limit).offset(offset)
+    else:
+        stmt = stmt.offset(offset)  # limit=0 → return all
     result = await db.execute(stmt)
     items = result.scalars().all()
 
@@ -323,6 +372,7 @@ async def update_achievement(
         raise HTTPException(status_code=404, detail="Not found")
 
     allowed = {
+        "type",
         "title", "year", "doi", "journal", "volume", "issue", "pages",
         "article_number", "pub_date",
         "publisher", "abstract", "keywords", "patent_number", "publication_number",
@@ -330,6 +380,9 @@ async def update_achievement(
         "certificate_number", "assignee", "award_org",
         "award_level", "notes", "verified", "url",
     }
+    # Validate type value
+    if "type" in data and data["type"] not in ("paper", "patent", "award", "other"):
+        data.pop("type")
     for k, v in data.items():
         if k in allowed:
             setattr(a, k, v)
@@ -403,22 +456,16 @@ async def delete_achievement(achievement_id: int, db: AsyncSession = Depends(get
 
 @router.post("/api/achievements/upload-pdf")
 async def upload_pdf(
-    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     type: str = Form("paper"),
     use_ocr: int = Form(0),
     upload_id: Optional[str] = Form(None),
-    force_new: int = Form(0),  # 1 = skip all duplicate checks
-    db: AsyncSession = Depends(get_db),
+    force_new: int = Form(0),
 ):
+    """Save file immediately and spawn background processing task. Returns right away."""
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="只支持PDF文件")
 
-    # Register task
-    if upload_id:
-        _task_put(upload_id, file.filename or "unknown.pdf")
-
-    # 1. 保存文件到磁盘
     safe_name = _safe_filename(file.filename)
     save_path = UPLOAD_DIR / safe_name
     try:
@@ -426,229 +473,275 @@ async def upload_pdf(
             shutil.copyfileobj(file.file, f)
     except Exception as e:
         logger.error("File save failed: %s", e)
-        if upload_id:
-            _task_update(upload_id, status="error", msg=f"文件保存失败: {e}")
         raise HTTPException(status_code=500, detail=f"文件保存失败: {e}")
 
-    async def _emit(msg: str):
-        if upload_id:
+    if upload_id:
+        _task_put(upload_id, file.filename or "unknown.pdf")
+
+    asyncio.create_task(_bg_process_upload(
+        upload_id=upload_id,
+        save_path=save_path,
+        original_filename=file.filename or "unknown.pdf",
+        doc_type=type,
+        use_ocr=bool(use_ocr),
+        force_new=bool(force_new),
+    ))
+    return {"status": "processing"}
+
+
+async def _bg_process_upload(
+    upload_id: Optional[str],
+    save_path: Path,
+    original_filename: str,
+    doc_type: str,
+    use_ocr: bool,
+    force_new: bool,
+):
+    """All heavy work: hash check, OCR/AI parse, dup checks, DB write. Runs as asyncio task."""
+    from database import AsyncSessionLocal
+
+    async def _emit(msg: Any):
+        if upload_id and isinstance(msg, str) and not msg.startswith("__"):
             _task_update(upload_id, status="processing", msg=msg)
         await _progress_emit(upload_id, msg)
 
-    # 1b. Compute file hash
-    pdf_hash = _compute_file_hash(save_path)
+    async def _finish(result: dict):
+        if upload_id:
+            status = ("done" if result.get("id") else
+                      "duplicate" if result.get("duplicate") else "error")
+            _task_update(upload_id, status=status, msg="完成",
+                         achievement_id=result.get("id"))
+        await _progress_emit(upload_id, {"__result__": result})
+        await _progress_emit(upload_id, "__done__")
 
-    # 1c. Hash-based duplicate check (fast, before AI parsing)
-    if pdf_hash and not force_new:
-        hash_dup = (await db.execute(
-            select(Achievement).where(Achievement.pdf_hash == pdf_hash)
-            .options(selectinload(Achievement.authors))
-        )).scalar_one_or_none()
-        if hash_dup:
-            save_path.unlink(missing_ok=True)
-            if upload_id:
-                _task_update(upload_id, status="duplicate", msg="完全相同的文件已存在")
-            await _progress_emit(upload_id, "__done__")
-            return {
-                "duplicate": True, "duplicate_type": "hash",
-                "existing_id": hash_dup.id, "existing_title": hash_dup.title,
-                "similarity": 1.0, "pdf_meta": {},
-            }
+    try:
+        async with AsyncSessionLocal() as db:
+            # 1. Compute hash and check for exact-duplicate file
+            pdf_hash = _compute_file_hash(save_path)
+            if pdf_hash and not force_new:
+                hash_dup = (await db.execute(
+                    select(Achievement).where(Achievement.pdf_hash == pdf_hash)
+                    .options(selectinload(Achievement.authors))
+                )).scalar_one_or_none()
+                if hash_dup:
+                    dup_data = {
+                        "duplicate": True, "duplicate_type": "hash",
+                        "existing_id": hash_dup.id, "existing_title": hash_dup.title,
+                        "similarity": 1.0,
+                    }
+                    choice = await _ask_user_dup(upload_id, dup_data) if upload_id else "skip"
+                    if choice == "skip":
+                        save_path.unlink(missing_ok=True)
+                        if upload_id:
+                            _task_update(upload_id, status="duplicate",
+                                         msg="完全相同的文件已存在")
+                        await _finish({**dup_data, "skipped": True})
+                        return
+                    else:
+                        force_new = True
 
-    # 2. PDF 解析：优先 AI（DeepSeek），降级到正则；semaphore 限并发
-    meta = None
-    await _emit("等待解析资源（队列中）...")
-    async with _AI_SEMAPHORE:
-        try:
-            await _emit("AI解析中...")
-            meta = await extract_metadata_with_ai(
-                save_path, doc_type=type, use_ocr=bool(use_ocr),
-                progress_cb=_emit,
-            )
-        except Exception as e:
-            logger.warning("AI parser error, falling back to regex: %s", e)
-            await _emit("AI解析失败，切换正则解析...")
+            # 2. Parse PDF: AI first, regex fallback
+            meta = None
+            await _emit("等待解析资源（队列中）...")
+            async with _AI_SEMAPHORE:
+                try:
+                    await _emit("AI解析中...")
+                    meta = await extract_metadata_with_ai(
+                        save_path, doc_type=doc_type, use_ocr=use_ocr,
+                        progress_cb=_emit,
+                    )
+                except Exception as e:
+                    logger.warning("AI parser error, falling back to regex: %s", e)
+                    await _emit("AI解析失败，切换正则解析...")
 
-        if not meta:
-            await _emit("正则解析中...")
-            try:
-                meta = extract_pdf_metadata(save_path)
-            except Exception as e:
-                logger.error("PDF parse failed: %s", e)
+                if not meta:
+                    await _emit("正则解析中...")
+                    try:
+                        meta = extract_pdf_metadata(save_path)
+                    except Exception as e:
+                        logger.error("PDF parse failed: %s", e)
+                        meta = {}
+
+            if not meta:
                 meta = {}
+            for k in ("title", "doi", "year", "pub_date", "abstract", "journal",
+                      "volume", "issue", "pages", "article_number",
+                      "patent_number", "patent_office"):
+                meta.setdefault(k, None)
+            meta.setdefault("authors", [])
 
-    if not meta:
-        meta = {}
-    meta.setdefault("title", None)
-    meta.setdefault("authors", [])
-    meta.setdefault("doi", None)
-    meta.setdefault("year", None)
-    meta.setdefault("pub_date", None)
-    meta.setdefault("abstract", None)
-    meta.setdefault("journal", None)
-    meta.setdefault("volume", None)
-    meta.setdefault("issue", None)
-    meta.setdefault("pages", None)
-    meta.setdefault("article_number", None)
-    meta.setdefault("patent_number", None)
-    meta.setdefault("patent_office", None)
+            # 3. DOI duplicate check
+            extracted_doi = meta.get("doi")
+            if extracted_doi and not force_new:
+                existing = (await db.execute(
+                    select(Achievement).where(Achievement.doi == extracted_doi)
+                    .options(selectinload(Achievement.authors))
+                )).scalar_one_or_none()
+                if existing:
+                    dup_data = {
+                        "duplicate": True, "duplicate_type": "doi",
+                        "existing_id": existing.id, "existing_title": existing.title,
+                        "similarity": 1.0,
+                    }
+                    choice = await _ask_user_dup(upload_id, dup_data) if upload_id else "skip"
+                    if choice == "skip":
+                        save_path.unlink(missing_ok=True)
+                        if upload_id:
+                            _task_update(upload_id, status="duplicate",
+                                         msg="相同DOI的记录已存在")
+                        await _finish({**dup_data, "skipped": True})
+                        return
+                    else:
+                        force_new = True
 
-    # 3. DOI 重复检查
-    extracted_doi = meta.get("doi")
-    if extracted_doi and not force_new:
-        existing = (await db.execute(
-            select(Achievement).where(Achievement.doi == extracted_doi).options(
-                selectinload(Achievement.authors)
+            # 4. Title similarity duplicate check (only when no DOI)
+            extracted_title = meta.get("title")
+            if extracted_title and not extracted_doi and not force_new:
+                prefix = extracted_title[:25]
+                cands = (await db.execute(
+                    select(Achievement).where(Achievement.title.ilike(f"%{prefix}%")).limit(50)
+                )).scalars().all()
+                best_score = 0.0
+                best_match = None
+                for cand in cands:
+                    score = _title_similarity(extracted_title, cand.title or "")
+                    if score > best_score:
+                        best_score = score
+                        best_match = cand
+                if best_match and best_score >= 0.88:
+                    dup_data = {
+                        "duplicate": True, "duplicate_type": "title",
+                        "existing_id": best_match.id, "existing_title": best_match.title,
+                        "similarity": round(best_score, 3),
+                    }
+                    choice = await _ask_user_dup(upload_id, dup_data) if upload_id else "skip"
+                    if choice == "skip":
+                        save_path.unlink(missing_ok=True)
+                        if upload_id:
+                            _task_update(upload_id, status="duplicate",
+                                         msg=f"相似标题已存在（{best_score:.0%}）")
+                        await _finish({**dup_data, "skipped": True})
+                        return
+                    else:
+                        force_new = True
+
+            # 5. Build and save the achievement record
+            if doc_type == "patent":
+                authors = meta.get("inventors") or meta.get("authors") or []
+            else:
+                authors = meta.get("authors") or []
+            raw_journal = meta.get("journal")
+            journal = await _normalize_journal_name(db, raw_journal) if raw_journal else None
+            pdf_funding = meta.get("funding") or []
+
+            insert_doi = extracted_doi
+            if force_new and extracted_doi:
+                doi_conflict = (await db.execute(
+                    select(Achievement.id).where(Achievement.doi == extracted_doi)
+                )).scalar_one_or_none()
+                if doi_conflict:
+                    insert_doi = None
+
+            a = Achievement(
+                type=doc_type,
+                title=meta.get("title") or original_filename,
+                year=meta.get("year"),
+                pub_date=meta.get("pub_date"),
+                doi=insert_doi,
+                journal=journal,
+                volume=meta.get("volume"),
+                issue=meta.get("issue"),
+                pages=meta.get("pages"),
+                article_number=meta.get("article_number"),
+                abstract=meta.get("abstract"),
+                patent_number=meta.get("patent_number"),
+                publication_number=meta.get("publication_number"),
+                patent_office=meta.get("patent_office"),
+                filing_date=meta.get("filing_date"),
+                grant_date=meta.get("grant_date"),
+                publication_date=meta.get("publication_date"),
+                certificate_number=meta.get("certificate_number"),
+                assignee=meta.get("assignee"),
+                pdf_filename=original_filename,
+                pdf_path=save_path.name,
+                pdf_hash=pdf_hash,
+                source="pdf",
+                verified=0,
+                funding=json.dumps(pdf_funding, ensure_ascii=False) if pdf_funding else None,
             )
-        )).scalar_one_or_none()
-        if existing:
-            save_path.unlink(missing_ok=True)
-            if upload_id:
-                _task_update(upload_id, status="duplicate", msg="相同DOI的记录已存在")
-            await _progress_emit(upload_id, "__done__")
-            return {
-                "duplicate": True, "duplicate_type": "doi",
-                "existing_id": existing.id, "existing_title": existing.title,
-                "similarity": 1.0, "pdf_meta": meta,
-            }
+            db.add(a)
+            try:
+                await db.flush()
+            except IntegrityError:
+                await db.rollback()
+                existing = (await db.execute(
+                    select(Achievement).where(Achievement.doi == extracted_doi)
+                )).scalar_one_or_none()
+                if existing:
+                    if upload_id:
+                        _task_update(upload_id, status="duplicate", msg="DOI唯一约束冲突")
+                    await _finish({
+                        "duplicate": True, "duplicate_type": "doi",
+                        "existing_id": existing.id, "existing_title": existing.title,
+                        "similarity": 1.0, "skipped": True,
+                    })
+                    return
+                await _finish({"error": "记录已存在（唯一约束冲突）"})
+                return
 
-    # 3b. Title similarity check (only when no DOI, no force_new)
-    extracted_title = meta.get("title")
-    if extracted_title and not extracted_doi and not force_new:
-        prefix = extracted_title[:25]
-        cands = (await db.execute(
-            select(Achievement).where(Achievement.title.ilike(f"%{prefix}%")).limit(50)
-        )).scalars().all()
-        best_score = 0.0
-        best_match = None
-        for cand in cands:
-            score = _title_similarity(extracted_title, cand.title or "")
-            if score > best_score:
-                best_score = score
-                best_match = cand
-        if best_match and best_score >= 0.88:
-            save_path.unlink(missing_ok=True)
-            if upload_id:
-                _task_update(upload_id, status="duplicate",
-                             msg=f"相似标题已存在（{best_score:.0%}）")
-            await _progress_emit(upload_id, "__done__")
-            return {
-                "duplicate": True, "duplicate_type": "title",
-                "existing_id": best_match.id, "existing_title": best_match.title,
-                "similarity": round(best_score, 3), "pdf_meta": meta,
-            }
+            corresponding = meta.get("corresponding_author")
+            try:
+                await _add_authors_ordered(db, a, authors, corresponding_name=corresponding)
+            except Exception as e:
+                logger.warning("Author insert failed: %s", e)
 
-    # 4. 用 PDF 提取结果先建记录
-    if type == "patent":
-        authors = meta.get("inventors") or meta.get("authors") or []
-    else:
-        authors = meta.get("authors") or []
-    raw_journal = meta.get("journal")
-    journal = await _normalize_journal_name(db, raw_journal) if raw_journal else None
-    pdf_funding = meta.get("funding") or []
-
-    # When force_new with a known DOI dup, clear DOI to avoid unique constraint
-    insert_doi = extracted_doi
-    if force_new and extracted_doi:
-        doi_conflict = (await db.execute(
-            select(Achievement.id).where(Achievement.doi == extracted_doi)
-        )).scalar_one_or_none()
-        if doi_conflict:
-            insert_doi = None
-
-    a = Achievement(
-        type=type,
-        title=meta.get("title") or file.filename,
-        year=meta.get("year"),
-        pub_date=meta.get("pub_date"),
-        doi=insert_doi,
-        journal=journal,
-        volume=meta.get("volume"),
-        issue=meta.get("issue"),
-        pages=meta.get("pages"),
-        article_number=meta.get("article_number"),
-        abstract=meta.get("abstract"),
-        patent_number=meta.get("patent_number"),
-        publication_number=meta.get("publication_number"),
-        patent_office=meta.get("patent_office"),
-        filing_date=meta.get("filing_date"),
-        grant_date=meta.get("grant_date"),
-        publication_date=meta.get("publication_date"),
-        certificate_number=meta.get("certificate_number"),
-        assignee=meta.get("assignee"),
-        pdf_filename=file.filename,
-        pdf_path=safe_name,
-        pdf_hash=pdf_hash,
-        source="pdf",
-        verified=0,
-        funding=json.dumps(pdf_funding, ensure_ascii=False) if pdf_funding else None,
-    )
-    db.add(a)
-    try:
-        await db.flush()
-    except IntegrityError:
-        await db.rollback()
-        existing = (await db.execute(
-            select(Achievement).where(Achievement.doi == extracted_doi)
-        )).scalar_one_or_none()
-        if existing:
-            if upload_id:
-                _task_update(upload_id, status="duplicate", msg="DOI唯一约束冲突")
-            await _progress_emit(upload_id, "__done__")
-            return {"duplicate": True, "duplicate_type": "doi",
-                    "existing_id": existing.id, "existing_title": existing.title,
-                    "similarity": 1.0, "pdf_meta": meta}
-        raise HTTPException(status_code=409, detail="记录已存在（唯一约束冲突）")
-
-    corresponding = meta.get("corresponding_author")
-    try:
-        await _add_authors_ordered(db, a, authors, corresponding_name=corresponding)
-    except Exception as e:
-        logger.warning("Author insert failed: %s", e)
-
-    await _emit("正在保存数据库...")
-    await db.commit()
-    achievement_id = a.id
-
-    if upload_id:
-        _task_update(upload_id, status="done", msg="上传完成", achievement_id=achievement_id)
-
-    # Sync grant links for statistics
-    if pdf_funding:
-        try:
-            await _sync_achievement_grants(db, achievement_id, pdf_funding)
+            await _emit("正在保存数据库...")
             await db.commit()
-        except Exception as e:
-            logger.warning("Grant sync failed: %s", e)
+            achievement_id = a.id
 
-    # 5. CrossRef 补全放后台
-    if extracted_doi or (type != "patent" and meta.get("title")):
-        background_tasks.add_task(
-            _enrich_after_upload, achievement_id, insert_doi, meta.get("title"), type
-        )
-        enriching = True
-        await _emit("数据已保存，后台补全元数据中...")
-    else:
-        enriching = False
-        await _emit("保存完成")
+            if upload_id:
+                _task_update(upload_id, status="done", msg="上传完成",
+                             achievement_id=achievement_id)
 
-    await _emit("__done__")
-    return {
-        "id": achievement_id,
-        "title": a.title,
-        "doi": a.doi,
-        "authors": authors,
-        "year": a.year,
-        "enriched": False,
-        "enriching": enriching,
-        "duplicate": False,
-        "pdf_meta": meta,
-    }
+            if pdf_funding:
+                try:
+                    await _sync_achievement_grants(db, achievement_id, pdf_funding)
+                    await db.commit()
+                except Exception as e:
+                    logger.warning("Grant sync failed: %s", e)
+
+            enriching = bool(insert_doi or (doc_type != "patent" and meta.get("title")))
+            if enriching:
+                asyncio.create_task(
+                    _enrich_after_upload(achievement_id, insert_doi, meta.get("title"), doc_type)
+                )
+                await _emit("数据已保存，后台补全元数据中...")
+            else:
+                await _emit("保存完成")
+
+            await _finish({
+                "id": achievement_id,
+                "title": a.title,
+                "doi": a.doi,
+                "authors": authors,
+                "year": a.year,
+                "enriched": False,
+                "enriching": enriching,
+                "duplicate": False,
+            })
+
+    except Exception as e:
+        logger.error("Background upload processing failed: %s", e, exc_info=True)
+        if upload_id:
+            _task_update(upload_id, status="error", msg=str(e)[:100])
+        await _progress_emit(upload_id, {"__result__": {"error": str(e)[:200]}})
+        await _progress_emit(upload_id, "__done__")
 
 
 async def _enrich_after_upload(achievement_id: int, doi: Optional[str], title: Optional[str], type: str):
-    """后台任务：上传完成后异步从 CrossRef 补全元数据。"""
+    """後台任務：上傳完成後從外部 API 補全元數據；API 無基金時用 AI 兜底提取。"""
     from database import AsyncSessionLocal
+    from parsers.ai_parser import extract_funding_from_pdf
     async with AsyncSessionLocal() as db:
         try:
             stmt = select(Achievement).where(Achievement.id == achievement_id).options(
@@ -669,81 +762,112 @@ async def _enrich_after_upload(achievement_id: int, doi: Optional[str], title: O
                 # 3) OpenAlex — 开放学术图谱，中英文覆盖都较好
                 if not enriched:
                     enriched = await openalex_lookup_doi(doi)
-                # 4) doi.org 内容协商 — 万能兜底，覆盖所有注册机构（CNKI等）
+                # 4) doi.org 内容协商 — 万能尼底，覆盖所有注册机构（CNKI等）
                 if not enriched:
                     enriched = await doiorg_lookup_doi(doi)
                 if enriched:
                     doi_hit = True
-            # 注意：不再做"按标题搜索"的兜底——标题搜索容易命中不相关论文，
-            # 导致写入完全错误的作者。如果三个 DOI 源都没查到就跳过。
 
-            if not enriched:
-                return
+            changed = False
 
-            # DOI命中时（权威来源），直接覆盖书目字段；标题搜索时仅补全空字段
-            # title 也纳入覆盖范围：PDF 提取的标题可能含作者名等杂质，DOI 来的更准
-            overwrite_fields = {"title", "volume", "issue", "pages", "year", "journal"} if doi_hit else set()
-            field_map = {
-                "title": "title", "year": "year", "journal": "journal",
-                "volume": "volume", "issue": "issue", "pages": "pages",
-                "publisher": "publisher", "abstract": "abstract", "url": "url",
-            }
-            for api_key, db_key in field_map.items():
-                val = enriched.get(api_key)
-                if not val:
-                    continue
-                if db_key in overwrite_fields or not getattr(a, db_key):
-                    setattr(a, db_key, val)
-
-            # 规范化期刊名
-            if enriched.get("journal"):
-                if doi_hit or not a.journal:
-                    a.journal = await _normalize_journal_name(db, enriched["journal"])
-
-            # 作者策略：
-            # - 若 PDF 已提取到含中文字符的作者 → 保留（CrossRef 对中文论文
-            #   通常只有拼音/英文名，覆盖反而错误）
-            # - 若 PDF 没有作者，或作者全为英文 → 用 CrossRef 补全/覆盖
-            if enriched.get("authors"):
-                current_has_cn = any(
-                    any('\u4e00' <= c <= '\u9fff' for c in auth.name)
-                    for auth in a.authors
+            if enriched:
+                changed = True
+                # DOI命中时覆盖书目字段（含 pub_date）；无DOI时仅补全空字段
+                overwrite_fields = (
+                    {"title", "volume", "issue", "pages", "year", "journal", "pub_date"}
+                    if doi_hit else set()
                 )
-                if doi_hit and not current_has_cn:
-                    # DOI 权威命中，但当前无中文作者 → 覆盖
-                    from sqlalchemy import delete as sa_delete
-                    from database import achievement_author as _aa
-                    await db.execute(sa_delete(_aa).where(_aa.c.achievement_id == a.id))
-                    await db.flush()
-                    await _add_authors_ordered(db, a, enriched["authors"])
-                elif not a.authors:
-                    # 完全没有作者 → 补全
-                    await _add_authors_ordered(db, a, enriched["authors"])
-                # 已有中文作者时，不用 CrossRef 的英文/拼音名覆盖
+                field_map = {
+                    "title": "title", "year": "year", "journal": "journal",
+                    "volume": "volume", "issue": "issue", "pages": "pages",
+                    "publisher": "publisher", "abstract": "abstract", "url": "url",
+                    "pub_date": "pub_date",
+                }
+                for api_key, db_key in field_map.items():
+                    val = enriched.get(api_key)
+                    if not val:
+                        continue
+                    if db_key in overwrite_fields or not getattr(a, db_key):
+                        setattr(a, db_key, val)
 
-            # 合并基金
-            if enriched.get("funding"):
-                existing_funding = []
-                if a.funding:
-                    try:
-                        existing_funding = json.loads(a.funding)
-                    except Exception:
-                        pass
-                merged = _merge_funding(enriched["funding"], existing_funding)
-                if merged:
-                    a.funding = json.dumps(merged, ensure_ascii=False)
+                # 规范化期刊名
+                if enriched.get("journal"):
+                    if doi_hit or not a.journal:
+                        a.journal = await _normalize_journal_name(db, enriched["journal"])
 
-            a.source = f"pdf+{enriched.get('source', 'api')}"
-            a.verified = 1
-            await db.commit()
-            logger.info("Background enrich done for achievement %d", achievement_id)
+                # 作者策略：已有中文作者保留；无中文作者或无作者时覆盖/补全
+                if enriched.get("authors"):
+                    current_has_cn = any(
+                        any('\u4e00' <= c <= '\u9fff' for c in auth.name)
+                        for auth in a.authors
+                    )
+                    if doi_hit and not current_has_cn:
+                        from sqlalchemy import delete as sa_delete
+                        from database import achievement_author as _aa
+                        await db.execute(sa_delete(_aa).where(_aa.c.achievement_id == a.id))
+                        await db.flush()
+                        await _add_authors_ordered(db, a, enriched["authors"])
+                    elif not a.authors:
+                        await _add_authors_ordered(db, a, enriched["authors"])
+
+                # 合并基金
+                if enriched.get("funding"):
+                    existing_funding = []
+                    if a.funding:
+                        try:
+                            existing_funding = json.loads(a.funding)
+                        except Exception:
+                            pass
+                    merged = _merge_funding(enriched["funding"], existing_funding)
+                    if merged:
+                        a.funding = json.dumps(merged, ensure_ascii=False)
+
+                a.source = f"pdf+{enriched.get('source', 'api')}"
+                a.verified = 1
+
+            # AI尼底：API 未能获取基金信息，且有 PDF 时，专项提取基金
+            if not a.funding and a.pdf_path and type != "patent":
+                pdf_file = UPLOAD_DIR / a.pdf_path
+                if pdf_file.exists():
+                    ai_funding = await extract_funding_from_pdf(pdf_file)
+                    if ai_funding:
+                        a.funding = json.dumps(ai_funding, ensure_ascii=False)
+                        changed = True
+                        if not enriched:
+                            a.source = (a.source + "+ai") if a.source else "pdf+ai"
+
+            if changed:
+                await db.commit()
+                logger.info("Background enrich done for achievement %d", achievement_id)
         except Exception as e:
             logger.warning("Background enrich failed for %d: %s", achievement_id, e)
-
 
 # ---------------------------------------------------------------------------
 # API Enrichment / Verification
 # ---------------------------------------------------------------------------
+
+@router.get("/api/achievements/{achievement_id}/enrich-preview")
+async def enrich_preview(achievement_id: int, db: AsyncSession = Depends(get_db)):
+    """Query external APIs and return data for user review without applying changes."""
+    stmt = select(Achievement).where(Achievement.id == achievement_id)
+    a = (await db.execute(stmt)).scalar_one_or_none()
+    if not a:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    if not a.doi:
+        return {"ok": False, "message": "该成果没有 DOI，无法查询外部 API"}
+
+    enriched = None
+    for lookup in (crossref_lookup_doi, datacite_lookup_doi, openalex_lookup_doi, doiorg_lookup_doi):
+        enriched = await lookup(a.doi)
+        if enriched:
+            break
+
+    if not enriched:
+        return {"ok": False, "message": "四个数据源（CrossRef / DataCite / OpenAlex / doi.org）均未找到该 DOI"}
+
+    return {"ok": True, "data": enriched, "source": enriched.get("source")}
+
 
 @router.post("/api/achievements/{achievement_id}/enrich")
 async def enrich_achievement(achievement_id: int, db: AsyncSession = Depends(get_db)):
@@ -782,7 +906,7 @@ async def enrich_achievement(achievement_id: int, db: AsyncSession = Depends(get
         "title": "title", "year": "year", "journal": "journal",
         "volume": "volume", "issue": "issue", "pages": "pages",
         "publisher": "publisher", "abstract": "abstract", "url": "url",
-        "doi": "doi",
+        "doi": "doi", "pub_date": "pub_date",
     }
     for api_key, db_key in field_map.items():
         new_val = enriched.get(api_key)
@@ -823,6 +947,16 @@ async def enrich_achievement(achievement_id: int, db: AsyncSession = Depends(get
         if merged:
             a.funding = json.dumps(merged, ensure_ascii=False)
             changed["funding"] = merged
+
+    # AI兜底：API 未能获取基金信息，且有 PDF 时，专项提取基金
+    if not a.funding and a.pdf_path and a.type != "patent":
+        from parsers.ai_parser import extract_funding_from_pdf
+        pdf_file = UPLOAD_DIR / a.pdf_path
+        if pdf_file.exists():
+            ai_funding = await extract_funding_from_pdf(pdf_file)
+            if ai_funding:
+                a.funding = json.dumps(ai_funding, ensure_ascii=False)
+                changed["funding"] = ai_funding
 
     a.verified = 1
     await db.commit()
@@ -882,6 +1016,32 @@ async def ai_parse_achievement(achievement_id: int, db: AsyncSession = Depends(g
 
     try:
         meta = await extract_metadata_with_ai(pdf_file, doc_type=a.type or "paper")
+    except Exception as e:
+        return {"ok": False, "message": f"AI解析出错: {e}"}
+
+    if not meta:
+        return {"ok": False, "message": "AI解析未返回结果"}
+
+    return {"ok": True, "meta": meta}
+
+
+@router.post("/api/achievements/{achievement_id}/ai-parse-text")
+async def ai_parse_text(achievement_id: int, data: dict, db: AsyncSession = Depends(get_db)):
+    """Parse user-supplied raw text with AI and return extracted metadata for review."""
+    text = (data.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "message": "请提供文本内容"}
+
+    stmt = select(Achievement).where(Achievement.id == achievement_id)
+    a = (await db.execute(stmt)).scalar_one_or_none()
+    if not a:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    if not os.environ.get("DEEPSEEK_API_KEY"):
+        return {"ok": False, "message": "未配置 DEEPSEEK_API_KEY，请在 .env 文件中填写"}
+
+    try:
+        meta = await extract_metadata_from_text(text, doc_type=a.type or "paper")
     except Exception as e:
         return {"ok": False, "message": f"AI解析出错: {e}"}
 
@@ -1141,6 +1301,7 @@ async def batch_operation(
                 "title": "title", "year": "year", "journal": "journal",
                 "volume": "volume", "issue": "issue", "pages": "pages",
                 "publisher": "publisher", "abstract": "abstract", "doi": "doi",
+                "pub_date": "pub_date",
             }
             for api_key, db_key in field_map.items():
                 if enriched.get(api_key) and not getattr(a, db_key):
@@ -1157,6 +1318,57 @@ async def batch_operation(
         raise HTTPException(status_code=400, detail=f"Unknown action: {action}")
 
 
+@router.post("/api/achievements/batch-download")
+async def batch_download_attachments(data: dict, db: AsyncSession = Depends(get_db)):
+    """Download PDFs for selected achievements as a ZIP, renamed to year-title.pdf."""
+    ids = data.get("ids", [])
+    if not ids:
+        raise HTTPException(status_code=400, detail="请选择要下载的成果")
+
+    items = (await db.execute(
+        select(Achievement).where(Achievement.id.in_(ids))
+    )).scalars().all()
+
+    buf = io.BytesIO()
+    seen_names: set[str] = set()
+    count = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for a in items:
+            pdf_file = None
+            if a.pdf_path:
+                candidate = UPLOAD_DIR / a.pdf_path
+                if candidate.exists():
+                    pdf_file = candidate
+            if not pdf_file and a.pdf_filename:
+                candidate = UPLOAD_DIR / a.pdf_filename
+                if candidate.exists():
+                    pdf_file = candidate
+            if not pdf_file:
+                continue
+
+            year_str = str(a.year) if a.year else "未知年份"
+            title_clean = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", (a.title or "未命名").strip())[:80]
+            base_name = f"{year_str}-{title_clean}.pdf"
+            archive_name = base_name
+            idx = 1
+            while archive_name in seen_names:
+                archive_name = f"{year_str}-{title_clean}({idx}).pdf"
+                idx += 1
+            seen_names.add(archive_name)
+
+            zf.write(str(pdf_file), arcname=archive_name)
+            count += 1
+
+    if count == 0:
+        raise HTTPException(status_code=404, detail="选中的成果没有附件可下载")
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="attachments.zip"'},
+    )
+
+
 @router.post("/api/achievements/{achievement_id}/ai-apply-authors")
 async def ai_apply_authors(
     achievement_id: int,
@@ -1169,17 +1381,17 @@ async def ai_apply_authors(
     if not authors:
         return {"ok": True}
 
-    await db.execute(delete(achievement_author).where(achievement_author.c.achievement_id == achievement_id))
-    await db.flush()
-
     a = (await db.execute(select(Achievement).where(Achievement.id == achievement_id))).scalar_one_or_none()
     if not a:
         raise HTTPException(status_code=404, detail="Not found")
 
-    # Collect old author IDs to check for orphans
+    # Collect old author IDs BEFORE delete so we can clean up orphans afterwards
     old_ids_rows = (await db.execute(
         select(achievement_author.c.author_id).where(achievement_author.c.achievement_id == achievement_id)
     )).scalars().all()
+
+    await db.execute(delete(achievement_author).where(achievement_author.c.achievement_id == achievement_id))
+    await db.flush()
 
     await _add_authors_ordered(db, a, authors, corresponding_name=corresponding)
     await db.commit()
@@ -1421,6 +1633,30 @@ async def _get_ordered_authors(db: AsyncSession, achievement_id: int) -> list[di
     ]
 
 
+def _strip_name_markers(name: str) -> str:
+    """Remove superscript markers and parenthetical annotations from author names."""
+    name = re.sub(r'[（(][^）)]{0,30}[）)]', '', name)  # (通讯作者) / (corresponding)
+    name = re.sub(r'\s*[*†‡]\s*', '', name)              # *, †, ‡ markers
+    return name.strip()
+
+
+def _names_match(name_a: str, name_b: str) -> bool:
+    """Check whether two author name strings refer to the same person."""
+    a = _strip_name_markers(name_a).lower()
+    b = _strip_name_markers(name_b).lower()
+    if not a or not b:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    # Normalize punctuation: "Li, Si" → "li si" (handles comma-inverted name format)
+    def _depunct(s: str) -> str:
+        return re.sub(r'\s+', ' ', re.sub(r'[,，;；.。]+', ' ', s)).strip()
+    ap, bp = _depunct(a), _depunct(b)
+    if ap == bp or ap in bp or bp in ap:
+        return True
+    return _pinyin_name_match(a, b)
+
+
 async def _add_authors_ordered(
     db: AsyncSession,
     achievement: Achievement,
@@ -1434,12 +1670,18 @@ async def _add_authors_ordered(
         author = await _get_or_create_author(db, name.strip())
         is_corr = 0
         if corresponding_name:
-            corr_lower = corresponding_name.lower()
-            if (author.name.lower() == corr_lower or
-                    corr_lower in author.name.lower() or
-                    author.name.lower() in corr_lower or
-                    _pinyin_name_match(author.name, corresponding_name)):
+            # Check primary name
+            if _names_match(author.name, corresponding_name):
                 is_corr = 1
+            # Also check stored aliases (covers cross-language renames)
+            elif author.aliases:
+                try:
+                    for alias in json.loads(author.aliases):
+                        if _names_match(alias, corresponding_name):
+                            is_corr = 1
+                            break
+                except Exception:
+                    pass
         # Insert into association table with position
         await db.execute(
             achievement_author.insert().values(
@@ -1544,19 +1786,25 @@ async def _sync_achievement_grants(db: AsyncSession, achievement_id: int, fundin
 
 
 def _merge_funding(primary: list, secondary: list) -> list:
-    """Merge two funding lists, deduplicating by funder name."""
-    merged: dict[str, set] = {}
+    """Merge two funding lists, producing one entry per (funder, award_number) pair."""
+    seen: set[tuple] = set()
+    result = []
     for source in (primary, secondary):
         for item in source:
             funder = item.get("funder", "").strip()
             if not funder:
                 continue
-            if funder not in merged:
-                merged[funder] = set()
-            for num in item.get("award_numbers", []):
-                if num:
-                    merged[funder].add(num.strip())
-    return [{"funder": f, "award_numbers": sorted(nums)} for f, nums in merged.items()]
+            nums = [n.strip() for n in (item.get("award_numbers") or []) if n and str(n).strip()]
+            if nums:
+                for num in nums:
+                    if (funder, num) not in seen:
+                        seen.add((funder, num))
+                        result.append({"funder": funder, "award_numbers": [num]})
+            else:
+                if (funder, "") not in seen:
+                    seen.add((funder, ""))
+                    result.append({"funder": funder, "award_numbers": []})
+    return result
 
 
 def _serialize_achievement(a: Achievement, ordered_authors: list[dict] | None = None) -> dict:

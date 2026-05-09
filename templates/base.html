@@ -69,8 +69,16 @@
         <i class="bi bi-search me-2"></i>查漏补缺
       </a>
     </nav>
-    <div class="mt-auto p-3">
-      <small class="text-muted">成果管理系统 v1.0</small>
+    <div class="mt-auto p-2">
+      <div class="border-top border-secondary pt-2 mb-1" style="border-color:#2d3e52!important">
+        <a href="/change-password" class="nav-link {% if active=='change_password' %}active{% endif %}" style="font-size:.85rem">
+          <i class="bi bi-key me-2"></i>修改密码
+        </a>
+        <a href="/logout" class="nav-link text-danger-emphasis" style="font-size:.85rem">
+          <i class="bi bi-box-arrow-left me-2"></i>退出登录
+        </a>
+      </div>
+      <small class="text-muted ps-2" style="font-size:.7rem">成果管理系统 v1.0</small>
     </div>
   </div>
 

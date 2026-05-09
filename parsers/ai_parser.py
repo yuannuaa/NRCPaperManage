@@ -10,8 +10,8 @@ Patent flow:
   1. Extract first ~3 pages of certificate → call DeepSeek for all patent fields
 
 OCR:
-  If use_ocr=True and a page has no text, run PaddleOCR to get text from the image.
-  This is opt-in and must be explicitly requested (expensive / slow).
+  If use_ocr=True, run RapidOCR (ONNX-based, lightweight) on each page image.
+  This is opt-in and must be explicitly requested (scanned documents only).
 """
 import os
 import re
@@ -42,37 +42,74 @@ def _model() -> str:
 # Page text extraction (with optional OCR)
 # ---------------------------------------------------------------------------
 
-def get_page_texts(file_path: str | Path, use_ocr: bool = False) -> list[str]:
-    """Return a list of text strings, one per page."""
-    doc = fitz.open(str(file_path))
-    texts = []
-    for i in range(len(doc)):
-        text = doc[i].get_text().strip()
-        if not text and use_ocr:
-            text = _ocr_page(doc[i])
-        texts.append(text)
-    doc.close()
-    return texts
+# Module-level RapidOCR instance (lazy-initialized, shared across requests)
+_ocr_engine = None
 
 
-def _ocr_page(page) -> str:
-    """PaddleOCR fallback for image-only pages."""
+def _get_ocr_engine():
+    """Return the shared RapidOCR instance, initializing it on first call."""
+    global _ocr_engine
+    if _ocr_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr_engine = RapidOCR()
+    return _ocr_engine
+
+
+def _ocr_page(page, engine=None) -> str:
+    """Render a PDF page as a 150-DPI image and run RapidOCR on it."""
     try:
-        from paddleocr import PaddleOCR
         import numpy as np
+        if engine is None:
+            engine = _get_ocr_engine()
         mat = page.get_pixmap(dpi=150)
         img = np.frombuffer(mat.samples, dtype=np.uint8).reshape(mat.height, mat.width, mat.n)
-        ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-        result = ocr.ocr(img, cls=True)
-        if not result or not result[0]:
+        if mat.n == 4:
+            img = img[:, :, :3]  # RGBA → RGB
+        result, _ = engine(img)
+        if not result:
             return ""
-        return "\n".join(line[1][0] for line in result[0] if line and len(line) >= 2)
+        # result: [[box, text, score], ...]
+        return "\n".join(text for _, text, score in result if score >= 0.5)
     except ImportError:
-        logger.warning("PaddleOCR not installed; skipping OCR for this page")
+        logger.warning("rapidocr-onnxruntime not installed; skipping OCR for this page")
         return ""
     except Exception as e:
-        logger.warning("OCR error: %s", e)
+        logger.warning("OCR error on page: %s", e)
         return ""
+
+
+def get_page_texts(file_path: str | Path, use_ocr: bool = False) -> list[str]:
+    """Return a list of text strings, one per page.
+
+    When use_ocr=True, ALL pages are rendered as images and processed through
+    RapidOCR regardless of whether the PDF has an embedded text layer.  This
+    is the correct mode for scanned documents (e.g., patent certificates)
+    where get_text() may return partial or empty content.
+
+    When use_ocr=False (default), text is extracted via PyMuPDF's get_text().
+    """
+    doc = fitz.open(str(file_path))
+    texts = []
+
+    engine = None
+    if use_ocr:
+        try:
+            engine = _get_ocr_engine()
+        except ImportError:
+            logger.warning("rapidocr-onnxruntime not installed; falling back to text extraction")
+            use_ocr = False
+
+    n = len(doc)
+    for i in range(n):
+        if use_ocr and engine is not None:
+            logger.debug("OCR page %d/%d", i + 1, n)
+            text = _ocr_page(doc[i], engine)
+        else:
+            text = doc[i].get_text().strip()
+        texts.append(text)
+
+    doc.close()
+    return texts
 
 
 # ---------------------------------------------------------------------------
@@ -152,8 +189,16 @@ async def extract_metadata_with_ai(
                 pass
 
     try:
-        await _emit("正在读取PDF文本...")
-        page_texts = get_page_texts(file_path, use_ocr=use_ocr)
+        if use_ocr:
+            await _emit("OCR识别中（将PDF转为图像逐页识别，早期扫描件请耐心等待）...")
+        else:
+            await _emit("正在读取PDF文本...")
+        # get_page_texts with OCR is CPU-intensive; run in thread to avoid blocking the event loop
+        import asyncio
+        loop = asyncio.get_event_loop()
+        page_texts = await loop.run_in_executor(
+            None, lambda: get_page_texts(file_path, use_ocr=use_ocr)
+        )
     except Exception as e:
         logger.error("PDF read error: %s", e)
         return None
@@ -207,7 +252,8 @@ async def _extract_paper(page_texts: list[str], emit=None) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 
 async def _extract_patent(page_texts: list[str], emit=None) -> Optional[dict]:
-    text = "\n\n".join(t for t in page_texts[:3] if t.strip())[:8000]
+    # Use all pages (OCR scanned certificates may span more than 3 pages); 8000-char cap controls AI input
+    text = "\n\n".join(t for t in page_texts if t.strip())[:8000]
     if not text:
         return None
 
@@ -360,7 +406,12 @@ def _funding(v) -> list[dict]:
         elif isinstance(nums, list):
             nums = [str(n).strip() for n in nums if n and str(n).strip()]
         if funder:
-            result.append({"funder": funder, "award_numbers": nums})
+            if nums:
+                # Each award number is a separate entry — no single fund bundles multiple numbers
+                for num in nums:
+                    result.append({"funder": funder, "award_numbers": [num]})
+            else:
+                result.append({"funder": funder, "award_numbers": []})
     return result
 
 
@@ -375,3 +426,54 @@ def _detect_office(patent_number: Optional[str], publication_number: Optional[st
     if num.startswith("EP"):
         return "EP"
     return "CN"
+
+
+async def extract_metadata_from_text(
+    text: str,
+    doc_type: str = "paper",
+) -> Optional[dict]:
+    """
+    Extract metadata from user-provided raw text via DeepSeek.
+    Used by the "AI素材录入" feature where the user manually transcribes
+    content from a scanned document and pastes it for AI parsing.
+    """
+    if not _api_key() or not text.strip():
+        return None
+    if doc_type == "patent":
+        return await _extract_patent([text])
+    return await _extract_paper([text])
+
+
+async def extract_funding_from_pdf(file_path: str | Path) -> list[dict]:
+    """
+    Targeted funding extraction from a PDF, used as a fallback when the primary
+    parse or API enrichment didn't find funding info.
+
+    Reads the last 3 pages (where acknowledgements typically appear) and runs a
+    focused DeepSeek call. Returns [] when no API key is set or nothing is found.
+    """
+    if not _api_key():
+        return []
+    try:
+        page_texts = get_page_texts(file_path)
+    except Exception as e:
+        logger.warning("extract_funding_from_pdf: PDF read error: %s", e)
+        return []
+
+    if not page_texts:
+        return []
+
+    last_pages = page_texts[-3:] if len(page_texts) >= 3 else page_texts
+    text = "\n\n---\n\n".join(t for t in last_pages if t.strip())[:7000]
+    if not text:
+        return []
+
+    try:
+        result = await _call_deepseek(
+            _FUNDING_SYSTEM,
+            f"以下是论文末尾页面文本，请提取所有基金资助信息：\n\n{text}",
+        )
+        return _funding(result.get("funding", []))
+    except Exception as e:
+        logger.warning("extract_funding_from_pdf: AI call failed: %s", e)
+        return []

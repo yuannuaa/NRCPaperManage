@@ -55,7 +55,11 @@ async def crossref_lookup_doi(doi: str) -> Optional[dict]:
 
 async def crossref_search_title(title: str, limit: int = 5) -> list[dict]:
     """Search CrossRef by title."""
-    params = {"query.title": title, "rows": limit, "select": "DOI,title,author,published,container-title,volume,issue,page,publisher"}
+    params = {
+        "query.title": title,
+        "rows": limit,
+        "select": "DOI,title,author,published,published-print,published-online,container-title,volume,issue,page,publisher,funder",
+    }
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         try:
             r = await client.get(CROSSREF_BASE, params=params, headers=HEADERS_JSON)
@@ -69,6 +73,7 @@ async def crossref_search_title(title: str, limit: int = 5) -> list[dict]:
 
 def _parse_crossref(item: dict) -> dict:
     authors = []
+    corresponding_author = None
     for a in item.get("author", []):
         name_parts = []
         if a.get("given"):
@@ -76,14 +81,44 @@ def _parse_crossref(item: dict) -> dict:
         if a.get("family"):
             name_parts.append(a["family"])
         if name_parts:
-            authors.append(" ".join(name_parts))
+            name = " ".join(name_parts)
+            authors.append(name)
+            if a.get("is-corresponding"):
+                corresponding_author = name
+
+    # Date selection: finest granularity wins (day > month > year).
+    # Equal granularity → priority: published > published-print > published-online.
+    best_parts = None
+    best_priority = 99
+    for priority, date_key in enumerate(("published", "published-print", "published-online")):
+        date_obj = item.get(date_key)
+        if not date_obj:
+            continue
+        parts_list = date_obj.get("date-parts") or []
+        if not parts_list or not parts_list[0]:
+            continue
+        try:
+            parts = [int(p) for p in parts_list[0] if p is not None]
+        except (TypeError, ValueError):
+            continue
+        if not parts:
+            continue
+        if best_parts is None or len(parts) > len(best_parts) or (
+            len(parts) == len(best_parts) and priority < best_priority
+        ):
+            best_parts = parts
+            best_priority = priority
 
     year = None
-    pub = item.get("published") or item.get("published-print") or item.get("published-online")
-    if pub and pub.get("date-parts"):
-        parts = pub["date-parts"][0]
-        if parts:
-            year = parts[0]
+    pub_date = None
+    if best_parts:
+        year = best_parts[0]
+        if len(best_parts) >= 3:
+            pub_date = f"{best_parts[0]:04d}-{best_parts[1]:02d}-{best_parts[2]:02d}"
+        elif len(best_parts) == 2:
+            pub_date = f"{best_parts[0]:04d}-{best_parts[1]:02d}"
+        else:
+            pub_date = str(best_parts[0])
 
     titles = item.get("title", [])
     title = titles[0] if titles else None
@@ -91,12 +126,10 @@ def _parse_crossref(item: dict) -> dict:
     journals = item.get("container-title", [])
     journal = journals[0] if journals else None
 
-    # Parse funder information
     funding = []
     for f in item.get("funder", []):
         name = f.get("name", "")
         awards = f.get("award", [])
-        # Normalize: strip whitespace from award numbers
         awards = [str(a).strip() for a in awards if str(a).strip()]
         if name:
             funding.append({"funder": name, "award_numbers": awards})
@@ -105,7 +138,9 @@ def _parse_crossref(item: dict) -> dict:
         "doi": item.get("DOI"),
         "title": title,
         "authors": authors,
+        "corresponding_author": corresponding_author,
         "year": year,
+        "pub_date": pub_date,
         "journal": journal,
         "volume": item.get("volume"),
         "issue": item.get("issue"),
@@ -113,7 +148,7 @@ def _parse_crossref(item: dict) -> dict:
         "publisher": item.get("publisher"),
         "url": item.get("URL"),
         "abstract": item.get("abstract"),
-        "funding": funding,       # list of {funder, award_numbers}
+        "funding": funding,
         "source": "crossref",
     }
 
@@ -160,14 +195,30 @@ def _parse_datacite(attrs: dict) -> Optional[dict]:
         if name:
             authors.append(name)
 
-    # Year
+    # Year and pub_date
     year = None
+    pub_date = None
     pub_year = attrs.get("publicationYear")
     if pub_year:
         try:
             year = int(pub_year)
         except (ValueError, TypeError):
             pass
+
+    import re as _re
+    for date_entry in (attrs.get("dates") or []):
+        dtype = date_entry.get("dateType", "")
+        if dtype in ("Issued", "Published", "Submitted", "Accepted"):
+            d = str(date_entry.get("date", "")).strip()
+            if d and _re.match(r'\d{4}', d):
+                pub_date = d
+                try:
+                    year = int(d[:4])
+                except (ValueError, TypeError):
+                    pass
+                break
+    if not pub_date and year:
+        pub_date = str(year)
 
     # Journal / container
     journal = None
@@ -191,7 +242,9 @@ def _parse_datacite(attrs: dict) -> Optional[dict]:
         "doi": doi_val,
         "title": title,
         "authors": authors,
+        "corresponding_author": None,
         "year": year,
+        "pub_date": pub_date,
         "journal": journal,
         "volume": None,
         "issue": None,
@@ -241,8 +294,14 @@ def _parse_openalex(item: dict) -> Optional[dict]:
         if name:
             authors.append(name)
 
-    # Year
+    # Year and pub_date
     year = item.get("publication_year")
+    pub_date = item.get("publication_date")  # "YYYY-MM-DD" from OpenAlex
+    if not year and pub_date:
+        try:
+            year = int(pub_date[:4])
+        except (ValueError, TypeError):
+            pass
 
     # Journal
     journal = None
@@ -262,7 +321,9 @@ def _parse_openalex(item: dict) -> Optional[dict]:
         "doi": doi_val or None,
         "title": title,
         "authors": authors,
+        "corresponding_author": None,
         "year": year,
+        "pub_date": pub_date,
         "journal": journal,
         "volume": biblio.get("volume"),
         "issue": biblio.get("issue"),
@@ -274,7 +335,7 @@ def _parse_openalex(item: dict) -> Optional[dict]:
         "publisher": (source.get("host_organization_name") or
                       (item.get("primary_location") or {}).get("source", {}).get("publisher")),
         "url": item.get("primary_location", {}).get("landing_page_url"),
-        "abstract": None,   # OpenAlex stores abstract as inverted index; skip for now
+        "abstract": None,
         "funding": [],
         "source": "openalex",
     }
@@ -387,13 +448,22 @@ def _parse_csl_json(item: dict) -> Optional[dict]:
             if parts:
                 authors.append(" ".join(parts))
 
-    # Year: CSL uses {"issued": {"date-parts": [[2021, 3, 15]]}}
+    # Year and pub_date: CSL uses {"issued": {"date-parts": [[2021, 3, 15]]}}
     year = None
+    pub_date = None
     issued = item.get("issued") or {}
     date_parts = issued.get("date-parts") or []
     if date_parts and date_parts[0]:
         try:
-            year = int(date_parts[0][0])
+            parts = [int(p) for p in date_parts[0] if p is not None]
+            if parts:
+                year = parts[0]
+                if len(parts) >= 3:
+                    pub_date = f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}"
+                elif len(parts) == 2:
+                    pub_date = f"{parts[0]:04d}-{parts[1]:02d}"
+                else:
+                    pub_date = str(parts[0])
         except (ValueError, TypeError):
             pass
 
@@ -412,7 +482,9 @@ def _parse_csl_json(item: dict) -> Optional[dict]:
         "doi": doi_val,
         "title": title,
         "authors": authors,
+        "corresponding_author": None,
         "year": year,
+        "pub_date": pub_date,
         "journal": journal,
         "volume": item.get("volume"),
         "issue": item.get("issue"),

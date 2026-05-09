@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block title %}成果列表{% endblock %}
 {% block content %}
+<style>
+/* Checkbox column: always reserve width, but invisible until hovered or in selection mode */
+#achievements-table table .col-check { width: 36px; }
+#achievements-table table:not(.selection-mode) .col-check {
+  opacity: 0;
+  pointer-events: none;
+}
+#achievements-table table:not(.selection-mode) tbody tr:hover .col-check {
+  opacity: 1;
+  pointer-events: auto;
+}
+</style>
 <div class="d-flex justify-content-between align-items-center mb-4">
   <h4 class="mb-0 fw-bold">成果列表</h4>
   <div>
@@ -11,36 +23,29 @@
 
 <!-- Filters -->
 <div class="card shadow-sm mb-3">
-  <div class="card-body py-3">
-    <div class="row g-2 align-items-end">
-      <div class="col-md-3">
-        <input type="text" id="search-input" class="form-control" placeholder="搜索标题、DOI、专利号...">
+  <div class="card-body py-2">
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <input type="text" id="search-input" class="form-control form-control-sm" style="flex:2 1 160px;min-width:120px" placeholder="搜索标题、DOI、专利号...">
+      <input type="text" id="author-search" class="form-control form-control-sm" style="flex:1 1 130px;min-width:110px" placeholder="作者">
+      <input type="text" id="funding-search" class="form-control form-control-sm" style="flex:1 1 130px;min-width:110px" placeholder="基金/编号">
+      <select id="type-filter" class="form-select form-select-sm" style="flex:0 0 100px">
+        <option value="">全部类型</option>
+        <option value="paper">论文</option>
+        <option value="patent">专利</option>
+        <option value="award">获奖</option>
+        <option value="other">其他</option>
+      </select>
+      <div class="d-flex align-items-center gap-1 flex-nowrap">
+        <input type="number" id="year-from" class="form-control form-control-sm" style="width:76px" placeholder="起始年">
+        <span class="text-muted small">—</span>
+        <input type="number" id="year-to" class="form-control form-control-sm" style="width:76px" placeholder="截止年">
       </div>
-      <div class="col-md-3">
-        <input type="text" id="author-search" class="form-control" placeholder="按作者搜索（中文名/英文名均可）">
-      </div>
-      <div class="col-md-3">
-        <input type="text" id="funding-search" class="form-control" placeholder="按基金名/项目编号搜索...">
-      </div>
-      <div class="col-md-3">
-        <select id="type-filter" class="form-select">
-          <option value="">全部类型</option>
-          <option value="paper">论文</option>
-          <option value="patent">专利</option>
-          <option value="award">获奖</option>
-          <option value="other">其他</option>
-        </select>
-      </div>
-    </div>
-    <div class="row g-2 align-items-end mt-1">
-      <div class="col-md-2">
-        <input type="number" id="year-filter" class="form-control" placeholder="年份">
-      </div>
-      <div class="col-md-2">
-        <button class="btn btn-outline-secondary w-100" onclick="resetFilters()">
-          <i class="bi bi-x-circle me-1"></i>重置
-        </button>
-      </div>
+      <button class="btn btn-primary btn-sm" onclick="applyFilters()">
+        <i class="bi bi-search me-1"></i>筛选
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" onclick="resetFilters()">
+        <i class="bi bi-x-circle"></i>
+      </button>
     </div>
   </div>
 </div>
@@ -48,8 +53,8 @@
 <!-- Batch action bar (hidden until items selected) -->
 <div id="batch-bar" class="alert alert-primary d-flex align-items-center gap-3 py-2 mb-2" style="display:none!important">
   <span id="batch-count" class="fw-semibold">已选 0 条</span>
-  <button class="btn btn-sm btn-outline-success" onclick="batchEnrich()">
-    <i class="bi bi-cloud-check me-1"></i>批量校验
+  <button class="btn btn-sm btn-outline-primary" onclick="batchDownloadAttachments()">
+    <i class="bi bi-download me-1"></i>批量下载附件
   </button>
   <button class="btn btn-sm btn-outline-danger" onclick="batchDelete()">
     <i class="bi bi-trash me-1"></i>批量删除
@@ -66,7 +71,16 @@
       </div>
     </div>
     <div class="d-flex justify-content-between align-items-center px-3 py-2 border-top" id="pagination-bar" style="display:none!important">
-      <small class="text-muted" id="pagination-info"></small>
+      <div class="d-flex align-items-center gap-2">
+        <small class="text-muted" id="pagination-info"></small>
+        <select id="page-size" class="form-select form-select-sm" style="width:72px" title="每页显示条数">
+          <option value="20" selected>20</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+          <option value="0">全部</option>
+        </select>
+        <small class="text-muted">条/页</small>
+      </div>
       <div>
         <button class="btn btn-sm btn-outline-secondary me-1" id="btn-prev" onclick="changePage(-1)" disabled>上一页</button>
         <button class="btn btn-sm btn-outline-secondary" id="btn-next" onclick="changePage(1)">下一页</button>
@@ -156,11 +170,15 @@ const DB_BADGE_CLS = {
 };
 
 let currentOffset = 0;
-const PAGE_SIZE = 20;
 let totalItems = 0;
 let selectedIds = new Set();
 // name → {databases, category, quartile, impact_factor}
 let journalMap = {};
+
+function getPageSize() {
+  const v = parseInt(document.getElementById('page-size').value);
+  return isNaN(v) ? 20 : v;  // 0 = 全部
+}
 
 async function loadJournalMap() {
   try { journalMap = await apiCall('/api/journals/map'); } catch(e) { journalMap = {}; }
@@ -189,23 +207,52 @@ function getFilters() {
     author_q: document.getElementById('author-search').value.trim(),
     funding_q: document.getElementById('funding-search').value.trim(),
     type: document.getElementById('type-filter').value,
-    year: document.getElementById('year-filter').value,
+    year_from: document.getElementById('year-from').value.trim(),
+    year_to: document.getElementById('year-to').value.trim(),
   };
+}
+
+function applyFilters() {
+  currentOffset = 0;
+  loadAchievements();
 }
 
 async function loadAchievements() {
   const f = getFilters();
-  const params = new URLSearchParams({limit: PAGE_SIZE, offset: currentOffset});
+  const pageSize = getPageSize();
+  const params = new URLSearchParams({limit: pageSize, offset: currentOffset});
   if (f.q) params.set('q', f.q);
   if (f.author_q) params.set('author_q', f.author_q);
   if (f.funding_q) params.set('funding_q', f.funding_q);
   if (f.type) params.set('type', f.type);
-  if (f.year) params.set('year', f.year);
+  if (f.year_from) params.set('year_from', f.year_from);
+  if (f.year_to) params.set('year_to', f.year_to);
 
   const data = await apiCall('/api/achievements?' + params.toString());
   totalItems = data.total;
   renderTable(data.items);
   renderPagination();
+}
+
+function fmtDate(str) {
+  if (!str) return '';
+  str = String(str).trim();
+  // YYYY-MM-DD already standard
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  // YYYYMMDD
+  if (/^\d{8}$/.test(str)) return `${str.slice(0,4)}-${str.slice(4,6)}-${str.slice(6,8)}`;
+  // YYYY/MM/DD or YYYY.MM.DD
+  let m = str.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
+  if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  // Chinese: YYYY年MM月DD日 / YYYY年M月D (日 optional)
+  m = str.match(/^(\d{4})[年](\d{1,2})[月](\d{1,2})[日]?$/);
+  if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  // YYYY年MM月 or YYYY-MM (month only)
+  m = str.match(/^(\d{4})[年](\d{1,2})[月]?$/) || str.match(/^(\d{4})-(\d{1,2})$/);
+  if (m) return `${m[1]}-${m[2].padStart(2,'0')}`;
+  // YYYY only
+  if (/^\d{4}$/.test(str)) return str;
+  return str;
 }
 
 function renderTable(items) {
@@ -223,13 +270,13 @@ function renderTable(items) {
   const thead = table.createTHead();
   const hrow = thead.insertRow();
   hrow.innerHTML = `
-    <th style="width:36px"><input type="checkbox" class="form-check-input" id="check-all" ${allChecked?'checked':''}></th>
+    <th class="col-check" style="width:36px"><input type="checkbox" class="form-check-input" id="check-all" ${allChecked?'checked':''}></th>
     <th style="width:70px">类型</th>
-    <th>标题</th>
-    <th style="width:120px">作者</th>
-    <th style="width:70px">时间</th>
-    <th style="width:160px">期刊/来源</th>
-    <th style="width:110px">操作</th>`;
+    <th style="max-width:220px">标题</th>
+    <th style="width:110px">作者</th>
+    <th style="width:95px">时间</th>
+    <th style="width:220px">期刊/来源</th>
+    <th style="width:52px">操作</th>`;
   hrow.querySelector('#check-all').addEventListener('change', (e) => {
     items.forEach(it => e.target.checked ? selectedIds.add(it.id) : selectedIds.delete(it.id));
     updateBatchBar();
@@ -249,10 +296,9 @@ function renderTable(items) {
     if (item.type === 'paper') {
       const jname = item.journal || '';
       if (jname) {
-        const shortName = jname.length > 18 ? jname.slice(0, 18) + '…' : jname;
         const catIcon = journalCategoryIcon(jname);
         const dbBadges = journalBadges(jname);
-        sourceStr = `<div><span class="small text-dark" title="${escText(jname)}">${escText(shortName)}${catIcon}</span>${dbBadges}</div>`;
+        sourceStr = `<div><span style="font-size:.78rem;line-height:1.4" class="text-dark">${escText(jname)}</span>${catIcon}${dbBadges?'<div class="mt-1">'+dbBadges+'</div>':''}</div>`;
       } else if (item.doi) {
         sourceStr = `<span class="text-muted small font-monospace" title="${escText(item.doi)}">DOI</span>`;
       }
@@ -262,31 +308,31 @@ function renderTable(items) {
         : '';
     } else if (item.type === 'award') {
       sourceStr = item.award_org
-        ? `<small class="text-muted">${escText(item.award_org.length>18?item.award_org.slice(0,18)+'…':item.award_org)}</small>`
+        ? `<div style="font-size:.78rem;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" class="text-muted" title="${escText(item.award_org)}">${escText(item.award_org)}</div>`
         : '';
     }
     const hasPdf = !!(item.pdf_path || item.pdf_filename);
     const btnPreview = hasPdf
-      ? `<button onclick="previewPdf(${item.id})" class="btn btn-sm btn-outline-primary action-btn py-0 px-1 me-1" title="在线预览"><i class="bi bi-eye-fill"></i></button>`
+      ? `<button onclick="previewPdf(${item.id})" class="btn btn-sm btn-outline-primary py-0 px-1" title="在线预览"><i class="bi bi-eye-fill"></i></button>`
       : '';
     const btnDownload = hasPdf
-      ? `<a href="/api/achievements/${item.id}/pdf" class="btn btn-sm btn-outline-secondary action-btn py-0 px-1 me-1" title="下载PDF"><i class="bi bi-download"></i></a>`
+      ? `<a href="/api/achievements/${item.id}/pdf" class="btn btn-sm btn-outline-secondary py-0 px-1" title="下载PDF"><i class="bi bi-download"></i></a>`
       : '';
-    const btnCite = `<button onclick="openCiteModal(${item.id})" class="btn btn-sm btn-outline-warning action-btn py-0 px-1" title="导出引用"><i class="bi bi-blockquote-left"></i></button>`;
+    const btnCite = `<button onclick="openCiteModal(${item.id})" class="btn btn-sm btn-outline-warning py-0 px-1" title="导出引用"><i class="bi bi-blockquote-left"></i></button>`;
 
-    const dateStr = item.type === 'patent'
-      ? (item.grant_date || item.pub_date || (item.year != null ? String(item.year) : ''))
-      : (item.pub_date || (item.year != null ? String(item.year) : ''));
+    const dateStr = fmtDate(item.type === 'patent'
+      ? (item.grant_date || item.publication_date || item.filing_date || (item.year != null ? String(item.year) : ''))
+      : (item.pub_date || (item.year != null ? String(item.year) : '')));
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><input type="checkbox" class="form-check-input row-check" data-id="${item.id}" ${selectedIds.has(item.id)?'checked':''}></td>
+      <td class="col-check"><input type="checkbox" class="form-check-input row-check" data-id="${item.id}" ${selectedIds.has(item.id)?'checked':''}></td>
       <td><span class="badge ${typeClass} rounded-pill px-2">${typeLabel}</span></td>
-      <td><a href="/achievements/${item.id}" class="text-decoration-none text-dark">${escText(item.title)}</a></td>
+      <td style="min-width:160px"><a href="/achievements/${item.id}" class="text-decoration-none text-dark">${escText(item.title)}</a></td>
       <td class="small text-muted">${escText(authorStr) || '-'}</td>
-      <td class="small text-muted">${dateStr || '-'}</td>
+      <td class="small text-muted" style="white-space:nowrap">${dateStr || '-'}</td>
       <td>${sourceStr}</td>
-      <td>${btnPreview}${btnDownload}${btnCite}</td>`;
+      <td><div class="d-flex flex-column align-items-center gap-1">${btnPreview}${btnDownload}${btnCite}</div></td>`;
     tr.querySelector('.row-check').addEventListener('change', (e) => {
       const id = parseInt(e.target.dataset.id);
       e.target.checked ? selectedIds.add(id) : selectedIds.delete(id);
@@ -298,6 +344,7 @@ function renderTable(items) {
   const container = document.getElementById('achievements-table');
   container.innerHTML = '';
   container.appendChild(table);
+  if (selectedIds.size > 0) table.classList.add('selection-mode');
   document.getElementById('pagination-bar').style.display = 'flex';
 }
 
@@ -308,11 +355,14 @@ function escText(str) {
 
 function updateBatchBar() {
   const bar = document.getElementById('batch-bar');
+  const table = document.querySelector('#achievements-table table');
   if (selectedIds.size > 0) {
     bar.style.display = 'flex';
     document.getElementById('batch-count').textContent = `已选 ${selectedIds.size} 条`;
+    if (table) table.classList.add('selection-mode');
   } else {
     bar.style.display = 'none';
+    if (table) table.classList.remove('selection-mode');
   }
 }
 
@@ -337,29 +387,57 @@ async function batchDelete() {
   }
 }
 
-async function batchEnrich() {
+async function batchDownloadAttachments() {
   if (!selectedIds.size) return;
-  showToast(`正在校验 ${selectedIds.size} 条记录，请稍候...`, 'info');
   try {
-    const r = await apiCall('/api/achievements/batch', 'POST', {action: 'enrich', ids: [...selectedIds]});
-    showToast(`校验完成：${r.count}/${selectedIds.size} 条成功`);
-    clearSelection();
-    loadAchievements();
+    const resp = await fetch('/api/achievements/batch-download', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: [...selectedIds]}),
+    });
+    if (!resp.ok) {
+      const msg = await resp.text();
+      showToast('下载失败: ' + msg, 'danger');
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'attachments.zip';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`已下载 ${selectedIds.size} 个附件`);
   } catch(e) {
-    showToast('批量校验失败: ' + e.message, 'danger');
+    showToast('下载失败: ' + e.message, 'danger');
   }
 }
 
 function renderPagination() {
-  const start = currentOffset + 1;
-  const end = Math.min(currentOffset + PAGE_SIZE, totalItems);
-  document.getElementById('pagination-info').textContent = `显示 ${start}-${end}，共 ${totalItems} 条`;
-  document.getElementById('btn-prev').disabled = currentOffset === 0;
-  document.getElementById('btn-next').disabled = currentOffset + PAGE_SIZE >= totalItems;
+  const pageSize = getPageSize();
+  const btnPrev = document.getElementById('btn-prev');
+  const btnNext = document.getElementById('btn-next');
+  if (pageSize === 0) {
+    document.getElementById('pagination-info').textContent = `共 ${totalItems} 条（全部显示）`;
+    btnPrev.style.display = 'none';
+    btnNext.style.display = 'none';
+  } else {
+    const start = totalItems === 0 ? 0 : currentOffset + 1;
+    const end = Math.min(currentOffset + pageSize, totalItems);
+    document.getElementById('pagination-info').textContent = `显示 ${start}-${end}，共 ${totalItems} 条`;
+    btnPrev.style.display = '';
+    btnNext.style.display = '';
+    btnPrev.disabled = currentOffset === 0;
+    btnNext.disabled = currentOffset + pageSize >= totalItems;
+  }
 }
 
 function changePage(dir) {
-  currentOffset = Math.max(0, currentOffset + dir * PAGE_SIZE);
+  const pageSize = getPageSize();
+  if (pageSize === 0) return;
+  currentOffset = Math.max(0, currentOffset + dir * pageSize);
   loadAchievements();
 }
 
@@ -368,7 +446,8 @@ function resetFilters() {
   document.getElementById('author-search').value = '';
   document.getElementById('funding-search').value = '';
   document.getElementById('type-filter').value = '';
-  document.getElementById('year-filter').value = '';
+  document.getElementById('year-from').value = '';
+  document.getElementById('year-to').value = '';
   currentOffset = 0;
   loadAchievements();
 }
@@ -392,17 +471,30 @@ async function enrichItem(id, btn) {
   }
 }
 
-// Debounce search
+// Debounce search for text inputs
 let searchTimer;
 ['search-input', 'author-search', 'funding-search'].forEach(id => {
   document.getElementById(id).addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { currentOffset=0; loadAchievements(); }, 400);
   });
+  document.getElementById(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') { clearTimeout(searchTimer); applyFilters(); }
+  });
 });
-['type-filter','year-filter'].forEach(id => {
+['year-from', 'year-to'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { currentOffset=0; loadAchievements(); }, 600);
+  });
+  document.getElementById(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') { clearTimeout(searchTimer); applyFilters(); }
+  });
+});
+['type-filter'].forEach(id => {
   document.getElementById(id).addEventListener('change', () => { currentOffset=0; loadAchievements(); });
 });
+document.getElementById('page-size').addEventListener('change', () => { currentOffset=0; loadAchievements(); });
 
 // Load journal map first, then achievements (so badges render immediately)
 loadJournalMap().then(() => loadAchievements());

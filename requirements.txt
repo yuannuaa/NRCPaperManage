@@ -1,4 +1,5 @@
 fastapi==0.115.0
+itsdangerous>=2.1.0
 uvicorn[standard]==0.30.6
 sqlalchemy==2.0.35
 aiosqlite==0.20.0
@@ -9,3 +10,5 @@ pymupdf==1.24.10
 python-dotenv==1.0.1
 pydantic==2.9.2
 pydantic-settings==2.5.2
+pypinyin>=0.51.0
+rapidocr-onnxruntime>=1.4.0
